@@ -8,8 +8,10 @@ const status = document.querySelector("#fileStatus");
 const pageDialog = document.querySelector("#pageDialog");
 const pageList = document.querySelector("#pageList");
 const suggestionDialog = document.querySelector("#suggestionDialog");
+const installButton = document.querySelector("#installButton");
 let files = [];
 let orderedPages = [];
+let installPrompt;
 
 const readableSize = bytes => `${(bytes / 1024 / 1024).toFixed(2)} MB`;
 const setFiles = selected => {
@@ -33,3 +35,8 @@ document.querySelectorAll("[data-action]").forEach(button => button.addEventList
 function openSuggestions() { suggestionDialog.showModal(); }
 document.querySelector("#suggestionButton").addEventListener("click", openSuggestions); document.querySelector("#suggestionNav").addEventListener("click", openSuggestions);
 document.querySelector("#suggestionForm").addEventListener("submit", event => { event.preventDefault(); const text = document.querySelector("#suggestionText").value.trim(); const suggestions = JSON.parse(localStorage.getItem("lincunaSuggestions") || "[]"); suggestions.push({ text, createdAt: new Date().toISOString() }); localStorage.setItem("lincunaSuggestions", JSON.stringify(suggestions)); document.querySelector("#suggestionFeedback").textContent = "Gracias. Tu sugerencia fue guardada en este dispositivo."; event.target.reset(); });
+
+window.addEventListener("beforeinstallprompt", event => { event.preventDefault(); installPrompt = event; installButton.hidden = false; });
+installButton.addEventListener("click", async () => { if (!installPrompt) return; installPrompt.prompt(); const result = await installPrompt.userChoice; if (result.outcome === "accepted") installButton.hidden = true; installPrompt = null; });
+window.addEventListener("appinstalled", () => { installButton.hidden = true; status.textContent = "La aplicación se instaló correctamente en este equipo."; });
+if ("serviceWorker" in navigator) window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js"));
