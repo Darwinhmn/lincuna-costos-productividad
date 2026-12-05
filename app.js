@@ -1,274 +1,726 @@
 import * as pdfjsLib from "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs";
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.worker.min.mjs";
-const { PDFDocument, StandardFonts, degrees, rgb } = window.PDFLib;
-const input = document.querySelector("#pdfInput");
-const dropzone = document.querySelector("#dropzone");
-const status = document.querySelector("#fileStatus");
-const suggestionDialog = document.querySelector("#suggestionDialog");
-const installButton = document.querySelector("#installButton");
-const editorWorkspace = document.querySelector("#pdfEditor");
-const pdfPages = document.querySelector("#pdfPages");
-const pageThumbnails = document.querySelector("#pageThumbnails");
-const editorFileName = document.querySelector("#editorFileName");
-const editorPageInfo = document.querySelector("#editorPageInfo");
-const editorHint = document.querySelector("#editorHint");
-const editPdfButton = document.querySelector("#editPdfButton");
-const exportPdfButton = document.querySelector("#exportPdfButton");
-const rotatePageButton = document.querySelector("#rotatePageButton");
-const ocrButton = document.querySelector("#ocrButton");
-const ocrPanel = document.querySelector("#ocrPanel");
-const ocrText = document.querySelector("#ocrText");
-const applyOcrButton = document.querySelector("#applyOcrButton");
+const pdfJsBase = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/";
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfJsBase + "pdf.worker.min.mjs";
+const { PDFDocument, StandardFonts, PDFName, PDFHexString, degrees, rgb } = window.PDFLib;
+const ui = Object.fromEntries([...document.querySelectorAll("[id]")].map(element => [element.id, element]));
+const toolButtons = [...document.querySelectorAll("[data-editor-tool]")];
+const markTools = ["highlight", "underline", "strike"];
+const hints = {
+  select: "Selecciona una miniatura o usa los controles de página.",
+  revise: "Haz clic en un texto del PDF para corregirlo. Si es un escaneo, selecciona OCR y delimita la zona.",
+  text: "Haz clic donde quieres añadir texto.",
+  comment: "Haz clic donde quieres colocar la nota.",
+  signature: "Haz clic donde quieres colocar una firma escrita.",
+  draw: "Arrastra sobre la página para dibujar.",
+  highlight: "Arrastra sobre la zona que quieras resaltar.",
+  underline: "Arrastra desde la parte superior hasta el final del texto a subrayar.",
+  strike: "Arrastra sobre el texto que quieras tachar.",
+  ocr: "Arrastra un rectángulo alrededor del texto que quieres reconocer."
+};
+const MAX_PIXELS = 16_000_000;
+const originals = [];
+const undo = [];
+const redo = [];
+let pages = [];
+let selectedId;
+let tool = "select";
+let manualZoom = null;
+let fitScale = 1;
+let busy = false;
+let recognizing = false;
+let pendingEdit = null;
+let renderTask = null;
+let renderId = 0;
+let thumbObserver;
+let resizeFrame;
 
-let files = [];
-let sources = [];
-let pageModel = [];
-let selectedPageId = null;
-let annotations = [];
-let strokes = [];
-let ocrEdits = new Map();
-let editingEnabled = false;
-let editorTool = "select";
-
-const readableSize = bytes => `${(bytes / 1024 / 1024).toFixed(2)} MB`;
-const pageById = id => pageModel.find(page => page.id === id);
-const pageLayer = id => document.querySelector(`.annotation-layer[data-page-id="${id}"]`);
-const safeName = file => file.name.replace(/\.pdf$/i, "") || "lincuna-documento";
-
-function download(blob, name) {
-  const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: name });
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 3000);
+function svg(name, attrs) {
+  const element = document.createElementNS("http://www.w3.org/2000/svg", name);
+  for (const [key, value] of Object.entries(attrs)) element.setAttribute(key, value);
+  return element;
 }
-function setStatus(message) { status.textContent = message; }
-function resetBatch(message = "Puedes arrastrar o seleccionar otros PDF para crear un nuevo lote.") {
-  files = [];
-  sources = [];
-  pageModel = [];
-  selectedPageId = null;
-  annotations = [];
-  strokes = [];
-  ocrEdits = new Map();
-  input.value = "";
-  pdfPages.innerHTML = "";
-  pageThumbnails.innerHTML = "";
-  editorWorkspace.hidden = true;
-  ocrPanel.hidden = true;
-  editingEnabled = false;
-  setStatus(message);
+
+function download(bytes, name, type = "application/pdf") {
+  const url = URL.createObjectURL(new Blob([bytes], { type }));
+  Object.assign(document.createElement("a"), { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
-function setFiles(selected) {
-  const validFiles = [...selected].filter(file => file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"));
-  if (validFiles.length < 3) {
-    resetBatch("Selecciona tres o más archivos PDF para abrir el editor por lotes.");
+
+function setHint(message = hints[tool]) {
+  ui.editorHint.textContent = message;
+}
+
+function activeIndex() {
+  return pages.findIndex(page => page.id === selectedId);
+}
+
+function setTool(next) {
+  tool = next;
+  closeEdit();
+  ui.pdfPages.dataset.tool = tool;
+  ui.editPdfButton.setAttribute("aria-pressed", String(tool === "revise"));
+  for (const button of toolButtons) {
+    const active = button.dataset.editorTool === tool;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  }
+  setHint();
+}
+
+function updateControls() {
+  const index = activeIndex();
+  ui.editorFileName.textContent = `${originals.length} PDF · ${pages.length} ${pages.length === 1 ? "página" : "páginas"} en el lote`;
+  ui.editorPageInfo.textContent = index < 0 ? "Página —" : `Página ${index + 1} de ${pages.length}`;
+  ui.prevPage.disabled = ui.moveEarlier.disabled = index <= 0;
+  ui.nextPage.disabled = ui.moveLater.disabled = index < 0 || index === pages.length - 1;
+  ui.removePage.disabled = pages.length <= 1;
+  ui.undoButton.disabled = !undo.length;
+  ui.redoButton.disabled = !redo.length;
+  for (const button of ui.pageThumbnails.querySelectorAll("button")) {
+    const active = selectedId === button.dataset.pageId;
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  }
+  const zoom = manualZoom ?? fitScale;
+  ui.zoomLevel.value = `${Math.round(zoom * 100)}%`;
+  ui.zoomOut.disabled = zoom <= 0.2;
+  ui.zoomIn.disabled = zoom >= 4;
+}
+
+function closeEdit() {
+  pendingEdit = null;
+  ui.ocrPanel.hidden = true;
+}
+
+function remember() {
+  undo.push({ pages: structuredClone(pages), selectedId });
+  if (undo.length > 60) undo.shift();
+  redo.length = 0;
+}
+
+function restore(from, to) {
+  if (busy || !from.length) return;
+  to.push({ pages: structuredClone(pages), selectedId });
+  ({ pages, selectedId } = from.pop());
+  refreshPages();
+}
+
+function selectPage(id) {
+  if (busy || selectedId === id || !pages.some(page => page.id === id)) return;
+  selectedId = id;
+  ui.pdfStage.scrollTo(0, 0);
+  closeEdit();
+  setHint();
+  updateControls();
+  ui.pageThumbnails.querySelector(`[data-page-id="${id}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  renderPage();
+}
+
+function movePage(from, to) {
+  if (busy || from === to || from < 0 || to < 0 || to >= pages.length) return;
+  remember();
+  const [page] = pages.splice(from, 1);
+  pages.splice(to, 0, page);
+  selectedId = page.id;
+  refreshPages();
+}
+
+function rotatePage(delta) {
+  const page = pages[activeIndex()];
+  if (busy || !page) return;
+  remember();
+  page.rotation = (page.rotation + delta + 360) % 360;
+  refreshPages();
+}
+
+function removePage() {
+  if (busy || pages.length <= 1) return;
+  const index = activeIndex();
+  remember();
+  pages.splice(index, 1);
+  selectedId = pages[Math.min(index, pages.length - 1)].id;
+  refreshPages();
+}
+
+function refreshPages() {
+  closeEdit();
+  setHint();
+  renderThumbnails();
+  updateControls();
+  renderPage();
+}
+
+function viewportFor(model, rotation = model.rotation) {
+  return originals[model.source].pages[model.index].getViewport({ scale: 1, rotation });
+}
+
+function startRender(pdfPage, canvas, viewport) {
+  const density = Math.min(window.devicePixelRatio || 1, Math.sqrt(MAX_PIXELS / (viewport.width * viewport.height)));
+  canvas.width = Math.max(1, Math.round(viewport.width * density));
+  canvas.height = Math.max(1, Math.round(viewport.height * density));
+  return pdfPage.render({
+    canvasContext: canvas.getContext("2d", { alpha: false }),
+    viewport,
+    transform: [canvas.width / viewport.width, 0, 0, canvas.height / viewport.height, 0, 0]
+  });
+}
+
+async function renderPage() {
+  const model = pages[activeIndex()];
+  if (!model || ui.pdfEditor.hidden) return;
+  const generation = ++renderId;
+  renderTask?.cancel();
+  const pdfPage = originals[model.source].pages[model.index];
+  const base = viewportFor(model);
+  fitScale = Math.min(1.8, Math.max(0.1, (ui.pdfStage.clientWidth - 32) / base.width));
+  const viewport = base.clone({ scale: manualZoom ?? fitScale });
+  updateControls();
+
+  const current = ui.pdfPages.firstElementChild;
+  const samePage = current?.dataset.pageId === model.id && Number(current.dataset.rotation) === model.rotation;
+  if (!samePage) ui.pdfPages.replaceChildren();
+  ui.pdfPages.setAttribute("aria-busy", "true");
+  const page = document.createElement("article");
+  page.className = "pdf-page";
+  page.dataset.pageId = model.id;
+  page.dataset.rotation = model.rotation;
+  page.style.width = `${viewport.width}px`;
+  page.style.height = `${viewport.height}px`;
+  const canvas = document.createElement("canvas");
+  const overlay = svg("svg", { class: "annotation-layer", viewBox: `0 0 ${base.width} ${base.height}`, "aria-label": "Anotaciones de la página" });
+  page.append(canvas, overlay);
+  try {
+    renderTask = startRender(pdfPage, canvas, viewport);
+    await renderTask.promise;
+    if (generation !== renderId) return;
+    renderOverlay(overlay, model, base);
+    attachOverlay(overlay, model, base);
+    ui.pdfPages.replaceChildren(page);
+  } catch (error) {
+    if (generation === renderId && error.name !== "RenderingCancelledException") {
+      console.error(error);
+      setHint("No se pudo mostrar esta página. Prueba con otro nivel de zoom.");
+    }
+  } finally {
+    if (generation === renderId) {
+      renderTask = null;
+      ui.pdfPages.removeAttribute("aria-busy");
+    }
+  }
+}
+
+function renderThumbnails() {
+  thumbObserver?.disconnect();
+  thumbObserver = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      const button = entry.target;
+      thumbObserver.unobserve(button);
+      const model = pages.find(page => page.id === button.dataset.pageId);
+      if (!model || !button.isConnected) continue;
+      const pdfPage = originals[model.source].pages[model.index];
+      const base = viewportFor(model);
+      const viewport = base.clone({ scale: Math.min(116 / base.width, 134 / base.height) });
+      const canvas = button.querySelector("canvas");
+      startRender(pdfPage, canvas, viewport).promise.catch(console.error);
+    }
+  }, { root: ui.pageThumbnails, rootMargin: "150px" });
+  const fragment = document.createDocumentFragment();
+  for (const [index, model] of pages.entries()) {
+    const button = document.createElement("button");
+    const file = originals[model.source].file;
+    button.type = "button";
+    button.className = "thumbnail";
+    button.dataset.pageId = model.id;
+    button.title = `${file.name} · Página original ${model.index + 1}`;
+    button.draggable = true;
+    const canvas = document.createElement("canvas");
+    const label = Object.assign(document.createElement("small"), { textContent: index + 1 });
+    button.setAttribute("aria-label", `Página ${index + 1}, ${button.title}`);
+    button.append(canvas, label);
+    button.addEventListener("click", () => selectPage(model.id));
+    button.addEventListener("dragstart", event => {
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", model.id);
+    });
+    button.addEventListener("dragover", event => {
+      event.preventDefault();
+      button.classList.add("drop-target");
+    });
+    button.addEventListener("dragleave", () => button.classList.remove("drop-target"));
+    button.addEventListener("drop", event => {
+      event.preventDefault();
+      button.classList.remove("drop-target");
+      movePage(pages.findIndex(page => page.id === event.dataTransfer.getData("text/plain")), index);
+    });
+    fragment.append(button);
+    thumbObserver.observe(button);
+  }
+  ui.pageThumbnails.replaceChildren(fragment);
+}
+
+function clearBatch() {
+  renderId++;
+  renderTask?.cancel();
+  renderTask = null;
+  thumbObserver?.disconnect();
+  for (const source of originals.splice(0)) source.pdf.destroy().catch(console.error);
+  pages = [];
+  selectedId = null;
+  manualZoom = null;
+  undo.length = redo.length = 0;
+  ui.pdfPages.replaceChildren();
+  ui.pageThumbnails.replaceChildren();
+  ui.pdfEditor.hidden = true;
+  ui.pdfInput.value = "";
+  setTool("select");
+}
+
+async function loadFiles(selection) {
+  if (busy) return;
+  const files = [...selection].filter(file => file.type === "application/pdf" || /\.pdf$/i.test(file.name));
+  if (!files.length) {
+    ui.fileStatus.textContent = "Selecciona uno o más archivos PDF.";
     return;
   }
-  files = validFiles;
-  prepareBatch().catch(error => { console.error(error); resetBatch("No se pudo preparar el lote. Verifica que todos los archivos sean PDF válidos."); });
-}
-input.addEventListener("change", event => setFiles(event.target.files));
-["dragenter", "dragover"].forEach(type => dropzone.addEventListener(type, event => { event.preventDefault(); dropzone.classList.add("is-dragging"); }));
-["dragleave", "drop"].forEach(type => dropzone.addEventListener(type, event => { event.preventDefault(); dropzone.classList.remove("is-dragging"); }));
-dropzone.addEventListener("drop", event => setFiles(event.dataTransfer.files));
-
-async function prepareBatch() {
-  setStatus("Preparando el lote de PDF…");
-  sources = [];
-  pageModel = [];
-  annotations = [];
-  strokes = [];
-  ocrEdits = new Map();
-  for (const [sourceIndex, file] of files.entries()) {
-    const bytes = await file.arrayBuffer();
-    const [pdf, pdfLib] = await Promise.all([
-      pdfjsLib.getDocument({ data: bytes.slice(0) }).promise,
-      PDFDocument.load(bytes.slice(0))
-    ]);
-    sources.push({ file, bytes, pdf, pdfLib });
-    for (let pageIndex = 0; pageIndex < pdf.numPages; pageIndex++) pageModel.push({ id: crypto.randomUUID(), sourceIndex, pageIndex, rotation: 0 });
-  }
-  selectedPageId = pageModel[0]?.id ?? null;
-  editorWorkspace.hidden = false;
-  editorFileName.textContent = `${files.length} PDF · ${pageModel.length} páginas`;
-  setStatus(`${files.length} archivos cargados (${files.map(file => readableSize(file.size)).join(" + ")}). Organiza las páginas y edita el lote.`);
-  await renderWorkspace();
-  editorWorkspace.scrollIntoView({ behavior: "smooth", block: "start" });
-}
-
-function selectPage(id, scroll = false) {
-  selectedPageId = id;
-  const index = pageModel.findIndex(page => page.id === id);
-  editorPageInfo.textContent = index >= 0 ? `Página ${index + 1} de ${pageModel.length}` : "Página —";
-  document.querySelectorAll(".thumbnail").forEach(button => button.classList.toggle("active", button.dataset.pageId === id));
-  document.querySelectorAll(".pdf-page").forEach(page => page.classList.toggle("selected", page.dataset.pageId === id));
-  if (scroll) document.querySelector(`.pdf-page[data-page-id="${id}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" });
-}
-function coords(event, layer) {
-  const box = layer.getBoundingClientRect();
-  return { x: Math.max(0, Math.min(100, ((event.clientX - box.left) / box.width) * 100)), y: Math.max(0, Math.min(100, ((event.clientY - box.top) / box.height) * 100)) };
-}
-function styleLayers() {
-  document.querySelectorAll(".annotation-layer").forEach(layer => {
-    ["text", "draw", "highlight", "comment", "signature"].forEach(tool => layer.classList.toggle(`edit-${tool}`, editingEnabled && editorTool === tool));
-  });
-}
-function selectTool(tool) {
-  editorTool = tool;
-  document.querySelectorAll("[data-editor-tool]").forEach(button => button.classList.toggle("active", button.dataset.editorTool === tool));
-  styleLayers();
-  if (!editingEnabled) return;
-  const messages = { select: "Selecciona una página desde las miniaturas.", text: "Haz clic sobre una página para añadir texto.", highlight: "Haz clic sobre una página para resaltar una zona.", comment: "Haz clic sobre una página para añadir un comentario.", signature: "Haz clic sobre una página para añadir una firma.", draw: "Arrastra sobre una página para dibujar." };
-  editorHint.textContent = messages[tool];
-}
-function addAnnotation(type, pageId, point, text = "") {
-  annotations.push({ id: crypto.randomUUID(), type, pageId, ...point, text });
-  updateOverlay(pageId);
-}
-function updateOverlay(pageId) {
-  const layer = pageLayer(pageId);
-  if (!layer) return;
-  layer.querySelectorAll(".editor-note,.editor-comment,.editor-signature,.editor-highlight,.editor-strokes,.ocr-replacement").forEach(element => element.remove());
-  annotations.filter(item => item.pageId === pageId).forEach(item => {
-    const element = document.createElement("div");
-    element.style.left = `${item.x}%`;
-    element.style.top = `${item.y}%`;
-    if (item.type === "text") { element.className = "editor-note"; element.textContent = item.text; }
-    if (item.type === "highlight") element.className = "editor-highlight";
-    if (item.type === "comment") { element.className = "editor-comment"; element.title = item.text; element.textContent = "●"; }
-    if (item.type === "signature") { element.className = "editor-signature"; element.textContent = item.text; }
-    layer.append(element);
-  });
-  const corrected = ocrEdits.get(pageId);
-  if (corrected) {
-    const replacement = document.createElement("div");
-    replacement.className = "editor-note ocr-replacement";
-    replacement.style.left = "4%";
-    replacement.style.top = "4%";
-    replacement.textContent = corrected;
-    layer.append(replacement);
-  }
-  const pageStrokes = strokes.filter(stroke => stroke.pageId === pageId);
-  if (pageStrokes.length) {
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("class", "editor-strokes"); svg.setAttribute("viewBox", "0 0 100 100"); svg.setAttribute("preserveAspectRatio", "none");
-    pageStrokes.forEach(stroke => { const path = document.createElementNS("http://www.w3.org/2000/svg", "polyline"); path.setAttribute("points", stroke.points.map(point => `${point.x},${point.y}`).join(" ")); svg.append(path); });
-    layer.append(svg);
-  }
-  styleLayers();
-}
-function attachLayer(layer, model) {
-  let activeStroke;
-  layer.addEventListener("click", event => {
-    selectPage(model.id);
-    if (!editingEnabled || editorTool === "select" || editorTool === "draw") return;
-    const point = coords(event, layer);
-    if (editorTool === "text") { const text = window.prompt("Texto para añadir al PDF:"); if (text?.trim()) addAnnotation("text", model.id, point, text.trim()); }
-    if (editorTool === "comment") { const text = window.prompt("Comentario:"); if (text?.trim()) addAnnotation("comment", model.id, point, text.trim()); }
-    if (editorTool === "signature") { const text = window.prompt("Nombre para la firma:"); if (text?.trim()) addAnnotation("signature", model.id, point, text.trim()); }
-    if (editorTool === "highlight") addAnnotation("highlight", model.id, point);
-  });
-  layer.addEventListener("pointerdown", event => {
-    if (!editingEnabled || editorTool !== "draw") return;
-    event.preventDefault(); selectPage(model.id); activeStroke = { id: crypto.randomUUID(), pageId: model.id, points: [coords(event, layer)] }; strokes.push(activeStroke); layer.setPointerCapture(event.pointerId); updateOverlay(model.id);
-  });
-  layer.addEventListener("pointermove", event => { if (!activeStroke) return; activeStroke.points.push(coords(event, layer)); updateOverlay(model.id); });
-  ["pointerup", "pointercancel"].forEach(type => layer.addEventListener(type, () => { activeStroke = null; }));
-}
-function addThumbnail(model, page, pageNumber) {
-  const thumbnail = document.createElement("button");
-  thumbnail.className = "thumbnail"; thumbnail.type = "button"; thumbnail.draggable = true; thumbnail.dataset.pageId = model.id;
-  const thumbCanvas = document.createElement("canvas");
-  const thumbViewport = page.getViewport({ scale: 0.18, rotation: model.rotation });
-  thumbCanvas.width = thumbViewport.width; thumbCanvas.height = thumbViewport.height;
-  thumbnail.append(thumbCanvas, Object.assign(document.createElement("small"), { textContent: pageNumber }));
-  pageThumbnails.append(thumbnail);
-  page.render({ canvasContext: thumbCanvas.getContext("2d"), viewport: thumbViewport });
-  thumbnail.addEventListener("click", () => selectPage(model.id, true));
-  thumbnail.addEventListener("dragstart", event => event.dataTransfer.setData("text/plain", model.id));
-  thumbnail.addEventListener("dragover", event => event.preventDefault());
-  thumbnail.addEventListener("drop", async event => { event.preventDefault(); const draggedId = event.dataTransfer.getData("text/plain"); const from = pageModel.findIndex(item => item.id === draggedId); const to = pageModel.findIndex(item => item.id === model.id); if (from < 0 || to < 0 || from === to) return; const [moved] = pageModel.splice(from, 1); pageModel.splice(to, 0, moved); await renderWorkspace(); selectPage(draggedId); });
-}
-async function renderWorkspace() {
-  pdfPages.innerHTML = ""; pageThumbnails.innerHTML = ""; ocrPanel.hidden = true;
-  for (const [index, model] of pageModel.entries()) {
-    const source = sources[model.sourceIndex];
-    const page = await source.pdf.getPage(model.pageIndex + 1);
-    const viewport = page.getViewport({ scale: 1.25, rotation: model.rotation });
-    const pageElement = document.createElement("article"); pageElement.className = "pdf-page"; pageElement.dataset.pageId = model.id;
-    const canvas = document.createElement("canvas"); canvas.width = viewport.width; canvas.height = viewport.height; pageElement.append(canvas);
-    const layer = document.createElement("div"); layer.className = "annotation-layer"; layer.dataset.pageId = model.id; pageElement.append(layer); pdfPages.append(pageElement);
-    await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
-    attachLayer(layer, model); updateOverlay(model.id); addThumbnail(model, page, index + 1);
-  }
-  selectPage(selectedPageId || pageModel[0]?.id);
-}
-async function rotateSelectedPage() {
-  const model = pageById(selectedPageId); if (!model) return;
-  model.rotation = (model.rotation + 90) % 360;
-  await renderWorkspace(); selectPage(model.id);
-}
-function startEditing() {
-  if (!pageModel.length) return;
-  editingEnabled = !editingEnabled;
-  editPdfButton.textContent = editingEnabled ? "Edición activa" : "Editar PDF";
-  editorHint.textContent = editingEnabled ? "Elige una herramienta de la barra vertical y aplícala sobre una página." : "Edición pausada. Puedes reordenar, rotar o exportar el lote.";
-  selectTool(editorTool);
-}
-async function recognizeSelectedPage() {
-  const model = pageById(selectedPageId); if (!model || !window.Tesseract) return;
-  const canvas = document.querySelector(`.pdf-page[data-page-id="${model.id}"] canvas`);
-  if (!canvas) return;
-  ocrButton.disabled = true; ocrButton.textContent = "Reconociendo…"; editorHint.textContent = "OCR en proceso: esto puede tardar según la calidad de la página.";
+  busy = true;
+  ui.pdfInput.disabled = true;
+  ui.fileStatus.textContent = "Preparando documentos…";
+  const loaded = [];
   try {
-    const result = await window.Tesseract.recognize(canvas, "spa+eng", { logger: progress => { if (progress.status === "recognizing text") editorHint.textContent = `OCR: ${Math.round((progress.progress || 0) * 100)}%`; } });
-    ocrText.value = result.data.text.trim(); ocrPanel.hidden = false; editorHint.textContent = "Revisa el texto reconocido y pulsa Aplicar texto corregido.";
-  } catch (error) { console.error(error); editorHint.textContent = "El OCR no pudo reconocer esta página. Prueba con una imagen más nítida."; }
-  ocrButton.disabled = false; ocrButton.textContent = "Reconocer texto OCR";
+    for (const file of files) {
+      const bytes = await file.arrayBuffer();
+      const pdfLib = await PDFDocument.load(bytes);
+      const task = pdfjsLib.getDocument({ data: bytes.slice(0), isEvalSupported: false });
+      try {
+        const pdf = await task.promise;
+        const source = { file, pdf, pdfLib, pages: [] };
+        for (let index = 1; index <= pdf.numPages; index++) source.pages.push(await pdf.getPage(index));
+        loaded.push(source);
+      } catch (error) {
+        await task.destroy();
+        throw error;
+      }
+    }
+    clearBatch();
+    originals.push(...loaded);
+    pages = originals.flatMap((source, sourceIndex) => source.pages.map((page, index) => ({
+      id: crypto.randomUUID(), source: sourceIndex, index, rotation: page.rotate, edits: []
+    })));
+    selectedId = pages[0]?.id;
+    ui.fileStatus.textContent = `${files.length} PDF listos para editar.`;
+    ui.pdfEditor.hidden = false;
+    refreshPages();
+    ui.pdfEditor.scrollIntoView({ block: "start" });
+  } catch (error) {
+    for (const source of loaded) source.pdf.destroy().catch(console.error);
+    console.error(error);
+    ui.fileStatus.textContent = "No se pudo abrir el lote. Revisa que los PDF sean válidos y estén desbloqueados.";
+  } finally {
+    busy = false;
+    ui.pdfInput.disabled = false;
+    ui.pdfInput.value = "";
+  }
 }
-function applyOcrText() {
-  if (!selectedPageId || !ocrText.value.trim()) return;
-  ocrEdits.set(selectedPageId, ocrText.value.trim()); updateOverlay(selectedPageId); ocrPanel.hidden = true; editorHint.textContent = "Texto OCR corregido aplicado como capa editable. Exporta el lote para guardar el cambio.";
+
+function changeZoom(multiplier) {
+  manualZoom = Math.max(0.2, Math.min(4, (manualZoom ?? fitScale) * multiplier));
+  renderPage();
 }
-function drawMultiline(page, text, x, y, maxWidth, font, size, color) {
-  const words = text.split(/\s+/); let line = ""; let currentY = y;
-  words.forEach(word => { const test = line ? `${line} ${word}` : word; if (font.widthOfTextAtSize(test, size) > maxWidth && line) { page.drawText(line, { x, y: currentY, size, font, color }); currentY -= size * 1.25; line = word; } else line = test; });
-  if (line) page.drawText(line, { x, y: currentY, size, font, color });
+
+function pointIn(event, layer, viewport) {
+  const rect = layer.getBoundingClientRect();
+  return {
+    x: Math.max(0, Math.min(viewport.width, (event.clientX - rect.left) / rect.width * viewport.width)),
+    y: Math.max(0, Math.min(viewport.height, (event.clientY - rect.top) / rect.height * viewport.height))
+  };
 }
-async function exportBatch() {
-  if (pageModel.length < 3) return;
-  exportPdfButton.disabled = true; exportPdfButton.textContent = "Exportando…";
+
+function between(start, end) {
+  return { x: Math.min(start.x, end.x), y: Math.min(start.y, end.y),
+    width: Math.abs(end.x - start.x), height: Math.abs(end.y - start.y) };
+}
+
+function outputPoint(viewport, x, y) {
+  const [px, py] = viewport.convertToPdfPoint(x, y);
+  return { x: px, y: py };
+}
+
+function editTransform(from, to) {
+  const points = [[0, 0], [1, 0], [0, 1]].map(([x, y]) => to.convertToViewportPoint(...from.convertToPdfPoint(x, y)));
+  const [[tx, ty], [xx, xy], [yx, yy]] = points;
+  return `matrix(${xx - tx} ${xy - ty} ${yx - tx} ${yy - ty} ${tx} ${ty})`;
+}
+
+function overlayShape(group, edit) {
+  const { x, y, width, height } = edit;
+  if (edit.type === "draw") {
+    group.append(svg("polyline", { points: edit.points.map(point => `${point.x},${point.y}`).join(" "),
+      fill: "none", stroke: "#755331", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round" }));
+  } else if (edit.type === "highlight" || edit.type === "revision") {
+    group.append(svg("rect", { x, y, width, height, fill: edit.type === "revision" ? "#fff" : "#ffdc26",
+      opacity: edit.type === "revision" ? 1 : 0.42 }));
+  } else if (edit.type === "underline" || edit.type === "strike") {
+    const lineY = y + height * (edit.type === "underline" ? 1 : 0.55);
+    group.append(svg("line", { x1: x, x2: x + width, y1: lineY, y2: lineY, stroke: "#8d3027", "stroke-width": 1.5 }));
+  } else if (edit.type === "comment") {
+    const marker = svg("rect", { x, y, width: 18, height: 18, rx: 3, fill: "#eac25e", stroke: "#684b28" });
+    const tooltip = svg("title", {});
+    tooltip.textContent = edit.text;
+    marker.append(tooltip);
+    group.append(marker);
+  }
+  if (["text", "signature", "revision"].includes(edit.type)) {
+    const label = svg("text", { x, y: y + edit.size, fill: edit.type === "revision" ? "#161616" : "#315f3c",
+      "font-size": edit.size, "font-family": "Arial, sans-serif", "font-style": edit.type === "signature" ? "italic" : "normal" });
+    if (edit.type === "revision") {
+      const measurement = measureText(edit.text, edit.size);
+      if (measurement > width - 1) {
+        label.setAttribute("textLength", width - 1);
+        label.setAttribute("lengthAdjust", "spacingAndGlyphs");
+      }
+    }
+    label.textContent = edit.text;
+    group.append(label);
+  }
+}
+
+function measureText(text, size) {
+  const context = document.createElement("canvas").getContext("2d");
+  context.font = `${size}px Arial`;
+  return context.measureText(text).width;
+}
+
+function renderOverlay(layer, model, viewport) {
+  const groups = model.edits.map(edit => {
+    const group = svg("g", { transform: editTransform(viewportFor(model, edit.rotation), viewport) });
+    overlayShape(group, edit);
+    return group;
+  });
+  layer.replaceChildren(...groups);
+}
+
+function addEdit(model, edit) {
+  remember();
+  model.edits.push(edit);
+  const layer = ui.pdfPages.querySelector(".annotation-layer");
+  if (layer) renderOverlay(layer, model, viewportFor(model));
+  updateControls();
+}
+
+function showEdit(model, edit, label, text = "") {
+  pendingEdit = { model, edit };
+  ui.editFieldLabel.textContent = label;
+  ui.ocrText.value = text;
+  ui.ocrText.rows = edit.type === "comment" ? 3 : 1;
+  ui.ocrPanel.hidden = false;
+  ui.ocrText.focus({ preventScroll: true });
+  ui.ocrText.select();
+}
+
+async function reviseText(model, viewport, point) {
+  const pdfPage = originals[model.source].pages[model.index];
+  const content = await pdfPage.getTextContent();
+  if (pages[activeIndex()] !== model || model.rotation !== viewport.rotation || tool !== "revise" || busy) return;
+  for (const item of content.items) {
+    if (!item.str?.trim()) continue;
+    const [a, b, c, d, x, baseline] = pdfjsLib.Util.transform(viewport.transform, item.transform);
+    if (a <= 0 || Math.abs(b) > 0.1) continue;
+    const size = Math.hypot(c, d);
+    const ascent = content.styles[item.fontName]?.ascent ?? 0.8;
+    const width = item.width * Math.hypot(...viewport.transform.slice(0, 2));
+    const y = baseline - Math.max(1, ascent) * size;
+    if (width < 2 || point.x < x || point.x > x + width || point.y < y || point.y > baseline + size * 0.25) continue;
+    showEdit(model, { type: "revision", rotation: model.rotation, x, y,
+      width, height: baseline + size * 0.25 - y, size: baseline - y }, "Corrección visual del bloque", item.str);
+    return;
+  }
+  setHint("No se encontró texto horizontal en este punto. Si es un escaneo, usa OCR y selecciona la zona.");
+}
+
+async function recognizeZone(model, viewport, box) {
+  if (recognizing) return;
+  if (!window.Tesseract) {
+    setHint("No se pudo cargar el motor OCR. Revisa tu conexión.");
+    return;
+  }
+  recognizing = true;
+  const rotation = model.rotation;
+  const isCurrent = () => pages[activeIndex()] === model && rotation === model.rotation && tool === "ocr" && !busy;
+  let worker;
+  setHint("Preparando el reconocimiento OCR…");
+  try {
+    const scale = Math.min(4, Math.sqrt(MAX_PIXELS / (box.width * box.height)));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.ceil(box.width * scale);
+    canvas.height = Math.ceil(box.height * scale);
+    const pdfPage = originals[model.source].pages[model.index];
+    await pdfPage.render({ canvasContext: canvas.getContext("2d"), viewport: viewport.clone({ scale }),
+      transform: [1, 0, 0, 1, -box.x * scale, -box.y * scale] }).promise;
+    worker = await window.Tesseract.createWorker("spa+eng", 1, { logger: message => {
+      if (isCurrent() && message.status === "recognizing text") setHint(`Reconociendo texto… ${Math.round(message.progress * 100)}%`);
+    } });
+    await worker.setParameters({ tessedit_pageseg_mode: "7" });
+    const { data } = await worker.recognize(canvas);
+    if (!isCurrent()) return;
+    const text = data.text.trim();
+    if (text) {
+      showEdit(model, { type: "revision", rotation, ...box, size: box.height * 0.8 },
+        "Corrección visual de la línea reconocida", text);
+      setHint("Revisa el texto. La corrección se añadirá en la zona seleccionada.");
+    } else setHint("No se reconoció texto. Selecciona una línea con mayor contraste.");
+  } catch (error) {
+    console.error(error);
+    if (isCurrent()) setHint("No se pudo completar el OCR. Revisa la conexión y vuelve a intentarlo.");
+  } finally {
+    recognizing = false;
+    if (worker) await worker.terminate().catch(console.error);
+  }
+}
+
+function attachOverlay(layer, model, viewport) {
+  let gesture;
+  layer.addEventListener("pointerdown", event => {
+    if (busy || event.button !== 0 || ![...markTools, "draw", "ocr"].includes(tool)) return;
+    const start = pointIn(event, layer, viewport);
+    const preview = svg("g", { class: "annotation-preview" });
+    layer.append(preview);
+    layer.setPointerCapture(event.pointerId);
+    gesture = { start, points: [start], type: tool, preview, pointer: event.pointerId };
+  });
+  layer.addEventListener("pointermove", event => {
+    if (gesture?.pointer !== event.pointerId) return;
+    const point = pointIn(event, layer, viewport);
+    const box = between(gesture.start, point);
+    gesture.preview.replaceChildren();
+    if (gesture.type === "ocr") {
+      gesture.preview.append(svg("rect", { ...box, fill: "#5b936b33", stroke: "#315f3c", "stroke-dasharray": "4 3" }));
+    } else if (gesture.type === "draw") {
+      gesture.points.push(point);
+      overlayShape(gesture.preview, { type: "draw", points: gesture.points });
+    } else overlayShape(gesture.preview, { type: gesture.type, ...box });
+  });
+  layer.addEventListener("pointerup", event => {
+    if (gesture?.pointer !== event.pointerId) return;
+    const { start, type, points, preview } = gesture;
+    gesture = null;
+    preview.remove();
+    if (busy || tool !== type) return;
+    const box = between(start, pointIn(event, layer, viewport));
+    if (type === "draw" && points.length > 1) {
+      addEdit(model, { type, points, rotation: viewport.rotation });
+    } else if (type === "ocr" && box.width > 4 && box.height > 4) {
+      recognizeZone(model, viewport, box);
+    } else if (markTools.includes(type) && box.width > 2 && box.height > 2) {
+      addEdit(model, { type, ...box, rotation: viewport.rotation });
+    }
+  });
+  layer.addEventListener("pointercancel", () => {
+    gesture?.preview.remove();
+    gesture = null;
+  });
+  layer.addEventListener("click", event => {
+    if (busy) return;
+    const point = pointIn(event, layer, viewport);
+    if (tool === "revise") reviseText(model, viewport, point).catch(error => {
+      console.error(error);
+      setHint("No se pudo leer el texto. Puedes probar con OCR.");
+    });
+    const labels = { text: "Texto para añadir", comment: "Comentario", signature: "Nombre para la firma escrita" };
+    if (labels[tool]) showEdit(model, { ...point, type: tool, rotation: viewport.rotation, size: tool === "signature" ? 19 : 13 }, labels[tool]);
+  });
+}
+
+function drawEdit(output, page, model, edit, fonts) {
+  const viewport = viewportFor(model, edit.rotation);
+  const point = (x, y) => outputPoint(viewport, x, y);
+  const { x, y, width, height, type } = edit;
+  const factor = 1 / Math.hypot(...viewport.transform.slice(0, 2));
+  const rotation = degrees(edit.rotation);
+  if (type === "highlight" || type === "revision") {
+    page.drawRectangle({ ...point(x, y + height), rotate: rotation, width: width * factor, height: height * factor,
+      color: type === "revision" ? rgb(1, 1, 1) : rgb(1, 0.86, 0.15), opacity: type === "revision" ? 1 : 0.42 });
+  }
+  if (type === "underline" || type === "strike") {
+    const lineY = y + height * (type === "underline" ? 1 : 0.55);
+    page.drawLine({ start: point(x, lineY), end: point(x + width, lineY), thickness: 1.5 * factor, color: rgb(0.55, 0.19, 0.15) });
+  }
+  if (type === "draw") {
+    for (let index = 1; index < edit.points.length; index++) {
+      const from = edit.points[index - 1];
+      const to = edit.points[index];
+      if (from.x === to.x && from.y === to.y) continue;
+      page.drawLine({ start: point(from.x, from.y), end: point(to.x, to.y), thickness: 2 * factor, color: rgb(0.46, 0.32, 0.19) });
+    }
+  }
+  if (type === "comment") {
+    const first = point(x, y);
+    const last = point(x + 18, y + 18);
+    const note = output.context.obj({
+      Type: PDFName.of("Annot"), Subtype: PDFName.of("Text"), Name: PDFName.of("Comment"),
+      P: page.ref, Rect: [Math.min(first.x, last.x), Math.min(first.y, last.y), Math.max(first.x, last.x), Math.max(first.y, last.y)],
+      Contents: PDFHexString.fromText(edit.text), C: [0.92, 0.76, 0.37]
+    });
+    page.node.addAnnot(output.context.register(note));
+  }
+  if (["text", "signature", "revision"].includes(type)) {
+    const font = type === "signature" ? fonts.italic : fonts.normal;
+    const size = edit.size * factor;
+    const textOptions = { ...point(x, y + edit.size), rotate: rotation, font, size,
+      color: type === "revision" ? rgb(0.086, 0.086, 0.086) : rgb(0.19, 0.37, 0.24) };
+    const available = type === "revision" ? (width - 1) * factor : (viewport.width - x) * factor;
+    const measured = font.widthOfTextAtSize(edit.text, size);
+    page.drawText(edit.text, { ...textOptions, size: Math.min(size, size * Math.max(1, available) / measured) });
+  }
+}
+
+async function exportPdf(models = pages, name = "lincuna-lote-editado.pdf") {
+  if (busy || !models.length) return;
+  busy = true;
+  ui.exportPdfButton.disabled = true;
+  ui.pdfInput.disabled = true;
+  ui.exportPdfButton.textContent = "Exportando…";
+  closeEdit();
   try {
     const output = await PDFDocument.create();
-    const font = await output.embedFont(StandardFonts.Helvetica); const italic = await output.embedFont(StandardFonts.HelveticaOblique);
-    for (const model of pageModel) {
-      const [page] = await output.copyPages(sources[model.sourceIndex].pdfLib, [model.pageIndex]); output.addPage(page); if (model.rotation) page.setRotation(degrees(model.rotation));
-      const { width, height } = page.getSize();
-      annotations.filter(item => item.pageId === model.id).forEach(item => {
-        const x = (item.x / 100) * width; const y = height - (item.y / 100) * height;
-        if (item.type === "text") page.drawText(item.text, { x, y: y - 14, size: 14, font, color: rgb(0.09, 0.25, 0.15) });
-        if (item.type === "highlight") page.drawRectangle({ x, y: y - 24, width: width * 0.28, height: height * 0.04, color: rgb(1, 0.85, 0.15), opacity: 0.45 });
-        if (item.type === "comment") { page.drawCircle({ x, y, size: 8, color: rgb(0.72, 0.57, 0.2) }); page.drawText(item.text, { x: x + 12, y: y - 5, size: 9, font, color: rgb(0.25, 0.2, 0.13) }); }
-        if (item.type === "signature") page.drawText(item.text, { x, y: y - 18, size: 20, font: italic, color: rgb(0.28, 0.19, 0.1) });
-      });
-      strokes.filter(item => item.pageId === model.id).forEach(stroke => { for (let index = 1; index < stroke.points.length; index++) { const from = stroke.points[index - 1]; const to = stroke.points[index]; page.drawLine({ start: { x: (from.x / 100) * width, y: height - (from.y / 100) * height }, end: { x: (to.x / 100) * width, y: height - (to.y / 100) * height }, thickness: 2, color: rgb(0.46, 0.32, 0.18) }); } });
-      const correctedText = ocrEdits.get(model.id); if (correctedText) { page.drawRectangle({ x: width * 0.035, y: height * 0.7, width: width * 0.93, height: height * 0.26, color: rgb(1, 0.99, 0.91), opacity: 0.94 }); drawMultiline(page, correctedText, width * 0.05, height * 0.92, width * 0.88, font, 11, rgb(0.09, 0.25, 0.15)); }
+    const fonts = { normal: await output.embedFont(StandardFonts.Helvetica), italic: await output.embedFont(StandardFonts.HelveticaOblique) };
+    const copied = new Map();
+    for (const [sourceIndex, source] of originals.entries()) {
+      const group = models.filter(model => model.source === sourceIndex);
+      if (!group.length) continue;
+      const copies = await output.copyPages(source.pdfLib, group.map(model => model.index));
+      group.forEach((model, index) => copied.set(model.id, copies[index]));
     }
-    download(new Blob([await output.save()], { type: "application/pdf" }), "lincuna-lote-editado.pdf");
-    resetBatch("Lote exportado correctamente. Puedes arrastrar o seleccionar tres o más PDF nuevos.");
-  } catch (error) { console.error(error); setStatus("No se pudo exportar el lote. Intenta nuevamente."); }
-  exportPdfButton.disabled = false; exportPdfButton.textContent = "Exportar PDF";
+    for (const model of models) {
+      const page = output.addPage(copied.get(model.id));
+      page.setRotation(degrees(model.rotation));
+      for (const edit of model.edits) drawEdit(output, page, model, edit, fonts);
+    }
+    download(await output.save(), name);
+    clearBatch();
+    ui.fileStatus.textContent = "PDF exportado. Selecciona o arrastra archivos para empezar otro lote.";
+    ui.dropzone.scrollIntoView({ block: "center" });
+  } catch (error) {
+    console.error(error);
+    setHint("No se pudo exportar el PDF. El lote sigue abierto.");
+  } finally {
+    busy = false;
+    ui.pdfInput.disabled = false;
+    ui.exportPdfButton.disabled = false;
+    ui.exportPdfButton.textContent = "Exportar PDF";
+  }
 }
 
-document.querySelectorAll("[data-editor-tool]").forEach(button => button.addEventListener("click", () => { if (!editingEnabled) { editingEnabled = true; editPdfButton.textContent = "Edición activa"; } selectTool(button.dataset.editorTool); }));
-editPdfButton.addEventListener("click", startEditing); rotatePageButton.addEventListener("click", rotateSelectedPage); ocrButton.addEventListener("click", recognizeSelectedPage); applyOcrButton.addEventListener("click", applyOcrText); exportPdfButton.addEventListener("click", exportBatch);
+ui.pdfInput.addEventListener("change", event => loadFiles(event.target.files));
+for (const type of ["dragenter", "dragover", "dragleave", "drop"]) {
+  ui.dropzone.addEventListener(type, event => {
+    event.preventDefault();
+    ui.dropzone.classList.toggle("is-dragging", type === "dragenter" || type === "dragover");
+    if (type === "drop") loadFiles(event.dataTransfer.files);
+  });
+}
+for (const button of toolButtons) button.addEventListener("click", () => setTool(button.dataset.editorTool));
+ui.editPdfButton.onclick = () => setTool(tool === "revise" ? "select" : "revise");
+ui.prevPage.onclick = () => selectPage(pages[activeIndex() - 1]?.id);
+ui.nextPage.onclick = () => selectPage(pages[activeIndex() + 1]?.id);
+ui.zoomOut.onclick = () => changeZoom(1 / 1.25);
+ui.zoomIn.onclick = () => changeZoom(1.25);
+ui.fitPage.onclick = () => { manualZoom = null; renderPage(); };
+ui.rotateLeft.onclick = () => rotatePage(-90);
+ui.rotatePageButton.onclick = () => rotatePage(90);
+ui.moveEarlier.onclick = () => movePage(activeIndex(), activeIndex() - 1);
+ui.moveLater.onclick = () => movePage(activeIndex(), activeIndex() + 1);
+ui.removePage.onclick = removePage;
+ui.undoButton.onclick = () => restore(undo, redo);
+ui.redoButton.onclick = () => restore(redo, undo);
+ui.exportPdfButton.onclick = () => exportPdf();
+ui.cancelEdit.onclick = () => { closeEdit(); setHint(); };
+ui.ocrPanel.addEventListener("submit", event => {
+  event.preventDefault();
+  if (busy || !pendingEdit || pages[activeIndex()] !== pendingEdit.model) return;
+  const { model, edit } = pendingEdit;
+  const inputText = ui.ocrText.value.trim();
+  const text = edit.type === "comment" ? inputText : inputText.replace(/\s+/g, " ");
+  if (!text) return;
+  if (edit.type !== "comment") {
+    const supported = [...text].every(character => /[\u0020-\u007E\u00A0-\u00FF€–—‘’“”•…]/u.test(character));
+    if (!supported) {
+      setHint("Usa caracteres latinos para el texto sobre la página. Las notas admiten otros alfabetos.");
+      return;
+    }
+  }
+  if (edit.type === "revision") edit.size = Math.min(edit.size, edit.size * (edit.width - 1) / measureText(text, edit.size));
+  addEdit(model, { ...edit, text });
+  closeEdit();
+  setHint(edit.type === "revision" ? "Corrección visual aplicada. El texto original sigue en el archivo." : "Cambio aplicado.");
+});
 
-function requireFiles(minimum = 1) { if (files.length < minimum) { setStatus(`Selecciona ${minimum} o más archivos PDF antes de continuar.`); return false; } return true; }
-async function merge() { if (!requireFiles(2)) return; const output = await PDFDocument.create(); for (const file of files) { const source = await PDFDocument.load(await file.arrayBuffer()); const pages = await output.copyPages(source, source.getPageIndices()); pages.forEach(page => output.addPage(page)); } download(new Blob([await output.save()], { type: "application/pdf" }), "lincuna-pdf-unido.pdf"); }
-document.querySelectorAll("[data-action]").forEach(button => button.addEventListener("click", () => { if (button.dataset.action === "merge") merge().catch(console.error); else if (pageModel.length) editorWorkspace.scrollIntoView({ behavior: "smooth" }); else setStatus("Carga tres o más PDF para usar el editor por lotes."); }));
+function scheduleRender() {
+  cancelAnimationFrame(resizeFrame);
+  resizeFrame = requestAnimationFrame(renderPage);
+}
+new ResizeObserver(scheduleRender).observe(ui.pdfStage);
+window.addEventListener("resize", scheduleRender);
 
-function openSuggestions() { suggestionDialog.showModal(); }
-document.querySelector("#suggestionButton").addEventListener("click", openSuggestions); document.querySelector("#suggestionNav").addEventListener("click", openSuggestions);
-document.querySelector("#suggestionForm").addEventListener("submit", event => { event.preventDefault(); const text = document.querySelector("#suggestionText").value.trim(); const suggestions = JSON.parse(localStorage.getItem("lincunaSuggestions") || "[]"); suggestions.push({ text, createdAt: new Date().toISOString() }); localStorage.setItem("lincunaSuggestions", JSON.stringify(suggestions)); document.querySelector("#suggestionFeedback").textContent = "Gracias. Tu sugerencia fue guardada en este dispositivo."; event.target.reset(); });
-window.addEventListener("beforeinstallprompt", event => { event.preventDefault(); installButton.hidden = false; installButton.onclick = async () => { event.prompt(); await event.userChoice; installButton.hidden = true; }; });
+async function runCard(action) {
+  if (busy) return;
+  if (!pages.length) { ui.pdfInput.click(); return; }
+  if (action === "order") {
+    ui.pdfEditor.scrollIntoView({ block: "start" });
+    return;
+  }
+  if (action === "merge") {
+    await exportPdf(pages, "lincuna-pdf-unido.pdf");
+    return;
+  }
+  if (action === "split") {
+    await exportPdf([pages[activeIndex()]], "lincuna-pagina-extraida.pdf");
+    return;
+  }
+  if (action === "word") {
+    const { Document, Paragraph, Packer } = window.docx;
+    const sections = [];
+    busy = true;
+    try {
+      for (const model of pages) {
+        const content = await originals[model.source].pages[model.index].getTextContent();
+        const lines = content.items.map(item => (item.str ?? "") + (item.hasEOL ? "\n" : " ")).join("").trim().split("\n");
+        sections.push({ children: lines.map(text => new Paragraph(text)) });
+      }
+      download(await Packer.toBlob(new Document({ sections })), "lincuna-texto.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+      ui.fileStatus.textContent = "Se descargó el texto seleccionable del lote en Word.";
+    } finally {
+      busy = false;
+    }
+  }
+}
+for (const button of document.querySelectorAll("[data-action]")) {
+  button.addEventListener("click", () => runCard(button.dataset.action).catch(error => {
+    console.error(error);
+    ui.fileStatus.textContent = "No se pudo completar la operación.";
+  }));
+}
+
+function openSuggestions() { ui.suggestionDialog.showModal(); }
+ui.suggestionButton.onclick = ui.suggestionNav.onclick = openSuggestions;
+ui.suggestionForm.addEventListener("submit", event => {
+  event.preventDefault();
+  const text = ui.suggestionText.value.trim();
+  const suggestions = JSON.parse(localStorage.getItem("lincunaSuggestions") || "[]");
+  suggestions.push({ text, createdAt: new Date().toISOString() });
+  localStorage.setItem("lincunaSuggestions", JSON.stringify(suggestions));
+  ui.suggestionFeedback.textContent = "Gracias. Tu sugerencia fue guardada en este dispositivo.";
+  event.target.reset();
+});
+window.addEventListener("beforeinstallprompt", event => {
+  event.preventDefault();
+  ui.installButton.hidden = false;
+  ui.installButton.onclick = async () => {
+    event.prompt();
+    await event.userChoice;
+    ui.installButton.hidden = true;
+  };
+});
 if ("serviceWorker" in navigator) window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js"));

@@ -49,19 +49,54 @@
       <section class="pdf-editor" id="pdfEditor" aria-label="Visor y editor de PDF" hidden>
         <header class="editor-header">
           <div><p class="eyebrow">DOCUMENTO ACTIVO</p><strong id="editorFileName">Sin archivo seleccionado</strong></div>
-          <div class="editor-actions"><span id="editorPageInfo">Página —</span><button class="editor-outline" id="rotatePageButton">↻ Girar página</button><button class="editor-outline" id="ocrButton">Reconocer texto OCR</button><button class="editor-outline" id="editPdfButton">Editar PDF</button><button class="editor-export" id="exportPdfButton">Exportar PDF</button></div>
+          <div class="editor-actions">
+            <button class="editor-outline" id="undoButton" disabled>Deshacer</button>
+            <button class="editor-outline" id="redoButton" disabled>Rehacer</button>
+            <button class="editor-outline" id="editPdfButton" aria-pressed="false">Editar PDF</button>
+            <button class="editor-export" id="exportPdfButton">Exportar PDF</button>
+          </div>
         </header>
+        <div class="viewer-bar" role="group" aria-label="Navegación y zoom">
+          <button id="prevPage" aria-label="Página anterior">‹</button>
+          <span id="editorPageInfo" aria-live="polite">Página —</span>
+          <button id="nextPage" aria-label="Página siguiente">›</button>
+          <button id="zoomOut" aria-label="Alejar">−</button>
+          <output id="zoomLevel" aria-label="Zoom">100%</output>
+          <button id="zoomIn" aria-label="Acercar">+</button>
+          <button id="fitPage">Ajustar ancho</button>
+        </div>
         <div class="editor-layout">
-          <aside class="page-thumbnails" aria-label="Miniaturas de páginas"><p>PÁGINAS</p><div id="pageThumbnails"></div></aside>
+          <aside class="page-thumbnails" aria-label="Organizar páginas">
+            <p>PÁGINAS</p>
+            <div class="page-actions" role="group" aria-label="Organizar página activa">
+              <button id="rotateLeft" title="Girar a la izquierda" aria-label="Girar a la izquierda">↶</button>
+              <button id="rotatePageButton" title="Girar a la derecha" aria-label="Girar a la derecha">↷</button>
+              <button id="moveEarlier" title="Mover antes" aria-label="Mover antes">↑</button>
+              <button id="moveLater" title="Mover después" aria-label="Mover después">↓</button>
+              <button id="removePage" title="Quitar página del lote" aria-label="Quitar página del lote">✕</button>
+            </div>
+            <div id="pageThumbnails"></div>
+          </aside>
           <nav class="editor-tools" aria-label="Herramientas de edición">
             <button class="active" data-editor-tool="select" title="Seleccionar" aria-label="Seleccionar">↖</button>
             <button data-editor-tool="text" title="Añadir texto" aria-label="Añadir texto">T</button>
             <button data-editor-tool="highlight" title="Resaltar" aria-label="Resaltar">▰</button>
+            <button data-editor-tool="underline" title="Subrayar" aria-label="Subrayar"><u>U</u></button>
+            <button data-editor-tool="strike" title="Tachar" aria-label="Tachar"><s>S</s></button>
             <button data-editor-tool="comment" title="Añadir comentario" aria-label="Añadir comentario">▢</button>
             <button data-editor-tool="signature" title="Añadir firma" aria-label="Añadir firma">✒</button>
             <button data-editor-tool="draw" title="Dibujar" aria-label="Dibujar">✎</button>
+            <button id="ocrButton" data-editor-tool="ocr" title="Reconocer texto en una zona" aria-label="Reconocer texto en una zona">OCR</button>
           </nav>
-          <div class="pdf-stage"><p class="editor-hint" id="editorHint">Carga tres o más PDF para preparar el lote.</p><section class="ocr-panel" id="ocrPanel" hidden><div><strong>Texto reconocido (OCR)</strong><small>Corrige el texto y aplícalo como una capa editable sobre la página.</small></div><textarea id="ocrText" aria-label="Texto reconocido por OCR"></textarea><button id="applyOcrButton">Aplicar texto corregido</button></section><div id="pdfPages" class="pdf-pages"></div></div>
+          <div class="viewer-main">
+            <p class="editor-hint" id="editorHint" aria-live="polite"></p>
+            <form class="ocr-panel" id="ocrPanel" hidden>
+              <label id="editFieldLabel" for="ocrText">Texto</label>
+              <textarea id="ocrText" required aria-labelledby="editFieldLabel"></textarea>
+              <div><button type="button" id="cancelEdit">Cancelar</button><button id="applyOcrButton" type="submit">Aplicar</button></div>
+            </form>
+            <div class="pdf-stage" id="pdfStage"><div id="pdfPages" class="pdf-pages"></div></div>
+          </div>
         </div>
       </section>
 
@@ -102,8 +137,7 @@
     </dialog>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs" type="module"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/docx/8.5.0/docx.umd.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
     <script src="app.js" type="module"></script>
   </body>
