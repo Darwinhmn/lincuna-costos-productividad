@@ -1,0 +1,13 @@
+{
+  "id": "./",
+  "name": "Lincuna — Costos y Productividad",
+  "short_name": "Lincuna PDF",
+  "description": "Herramientas PDF para Costos y Productividad de Lincuna.",
+  "lang": "es-PE",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#faf8f2",
+  "theme_color": "#315f3c",
+  "icons": [{"src": "assets/pwa-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable"}]
+}
