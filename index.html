@@ -4,9 +4,13 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="Costos y Productividad — herramientas PDF de Lincuna." />
+    <meta name="theme-color" content="#315f3c" />
     <title>Costos y Productividad | Lincuna</title>
     <link rel="preconnect" href="https://cdnjs.cloudflare.com" />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="icon" href="assets/pwa-icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="pwa.css" />
   </head>
   <body>
     <header class="topbar">
@@ -19,6 +23,7 @@
         <span>La cebolla</span>
         <a href="#seguridad">Seguridad</a>
         <button class="text-button" id="suggestionNav">Sugerencias</button>
+        <button class="install-button" id="installButton" hidden>Instalar app</button>
       </nav>
       <button class="profile" aria-label="Perfil"><span>DH</span></button>
     </header>
