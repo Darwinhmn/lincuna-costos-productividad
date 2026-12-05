@@ -1,7 +1,7 @@
 import * as pdfjsLib from "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.worker.min.mjs";
-const { PDFDocument } = window.PDFLib;
+const { PDFDocument, StandardFonts, rgb } = window.PDFLib;
 const input = document.querySelector("#pdfInput");
 const dropzone = document.querySelector("#dropzone");
 const status = document.querySelector("#fileStatus");
@@ -17,6 +17,7 @@ const readableSize = bytes => `${(bytes / 1024 / 1024).toFixed(2)} MB`;
 const setFiles = selected => {
   files = [...selected].filter(file => file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"));
   status.textContent = files.length ? `${files.length} archivo${files.length > 1 ? "s" : ""} seleccionado${files.length > 1 ? "s" : ""} · ${files.map(file => readableSize(file.size)).join(" + ")}` : "Selecciona al menos un archivo PDF.";
+  if (files.length) openPdfWorkspace(files[0]).catch(error => { console.error(error); status.textContent = "No se pudo abrir el visor. Verifica que sea un PDF válido."; });
 };
 input.addEventListener("change", event => setFiles(event.target.files));
 ["dragenter", "dragover"].forEach(type => dropzone.addEventListener(type, event => { event.preventDefault(); dropzone.classList.add("is-dragging"); }));
@@ -35,6 +36,149 @@ document.querySelectorAll("[data-action]").forEach(button => button.addEventList
 function openSuggestions() { suggestionDialog.showModal(); }
 document.querySelector("#suggestionButton").addEventListener("click", openSuggestions); document.querySelector("#suggestionNav").addEventListener("click", openSuggestions);
 document.querySelector("#suggestionForm").addEventListener("submit", event => { event.preventDefault(); const text = document.querySelector("#suggestionText").value.trim(); const suggestions = JSON.parse(localStorage.getItem("lincunaSuggestions") || "[]"); suggestions.push({ text, createdAt: new Date().toISOString() }); localStorage.setItem("lincunaSuggestions", JSON.stringify(suggestions)); document.querySelector("#suggestionFeedback").textContent = "Gracias. Tu sugerencia fue guardada en este dispositivo."; event.target.reset(); });
+
+const editorWorkspace = document.querySelector("#pdfEditor");
+const pdfPages = document.querySelector("#pdfPages");
+const pageThumbnails = document.querySelector("#pageThumbnails");
+const editorFileName = document.querySelector("#editorFileName");
+const editorPageInfo = document.querySelector("#editorPageInfo");
+const editorHint = document.querySelector("#editorHint");
+const editPdfButton = document.querySelector("#editPdfButton");
+const exportPdfButton = document.querySelector("#exportPdfButton");
+let activePdfDocument;
+let activePdfBytes;
+let pdfAnnotations = [];
+let pdfStrokes = [];
+let editorTool = "select";
+let editingEnabled = false;
+
+function pageLayer(pageNumber) { return document.querySelector(`.annotation-layer[data-page="${pageNumber}"]`); }
+function updateOverlay(pageNumber) {
+  const layer = pageLayer(pageNumber);
+  if (!layer) return;
+  layer.querySelectorAll(".editor-note,.editor-strokes").forEach(element => element.remove());
+  pdfAnnotations.filter(item => item.page === pageNumber).forEach(item => {
+    const note = document.createElement("div");
+    note.className = "editor-note";
+    note.style.left = `${item.x}%`;
+    note.style.top = `${item.y}%`;
+    note.textContent = item.text;
+    layer.append(note);
+  });
+  const pageStrokes = pdfStrokes.filter(item => item.page === pageNumber);
+  if (pageStrokes.length) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "editor-strokes");
+    svg.setAttribute("viewBox", "0 0 100 100");
+    svg.setAttribute("preserveAspectRatio", "none");
+    pageStrokes.forEach(stroke => {
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+      path.setAttribute("points", stroke.points.map(point => `${point.x},${point.y}`).join(" "));
+      svg.append(path);
+    });
+    layer.append(svg);
+  }
+}
+function selectEditorTool(tool) {
+  editorTool = tool;
+  document.querySelectorAll("[data-editor-tool]").forEach(button => button.classList.toggle("active", button.dataset.editorTool === tool));
+  document.querySelectorAll(".annotation-layer").forEach(layer => {
+    layer.classList.toggle("edit-text", editingEnabled && tool === "text");
+    layer.classList.toggle("edit-draw", editingEnabled && tool === "draw");
+  });
+  if (editingEnabled) editorHint.textContent = tool === "text" ? "Haz clic en una página para añadir texto." : tool === "draw" ? "Arrastra sobre una página para dibujar." : "Selecciona una herramienta de edición.";
+}
+function coordinates(event, layer) { const box = layer.getBoundingClientRect(); return { x: Math.max(0, Math.min(100, ((event.clientX - box.left) / box.width) * 100)), y: Math.max(0, Math.min(100, ((event.clientY - box.top) / box.height) * 100)) }; }
+function attachEditorLayer(layer, pageNumber) {
+  let activeStroke;
+  layer.addEventListener("click", event => {
+    if (!editingEnabled || editorTool !== "text" || event.detail === 0) return;
+    const text = window.prompt("Texto para añadir al PDF:");
+    if (!text?.trim()) return;
+    const point = coordinates(event, layer);
+    pdfAnnotations.push({ page: pageNumber, ...point, text: text.trim() });
+    updateOverlay(pageNumber);
+  });
+  layer.addEventListener("pointerdown", event => {
+    if (!editingEnabled || editorTool !== "draw") return;
+    event.preventDefault();
+    const point = coordinates(event, layer);
+    activeStroke = { page: pageNumber, points: [point] };
+    pdfStrokes.push(activeStroke);
+    layer.setPointerCapture(event.pointerId);
+    updateOverlay(pageNumber);
+  });
+  layer.addEventListener("pointermove", event => {
+    if (!activeStroke) return;
+    activeStroke.points.push(coordinates(event, layer));
+    updateOverlay(pageNumber);
+  });
+  ["pointerup", "pointercancel"].forEach(type => layer.addEventListener(type, () => { activeStroke = null; }));
+}
+async function openPdfWorkspace(file) {
+  status.textContent = "Abriendo visor de PDF…";
+  activePdfBytes = await file.arrayBuffer();
+  activePdfDocument = await pdfjsLib.getDocument({ data: activePdfBytes.slice(0) }).promise;
+  pdfAnnotations = [];
+  pdfStrokes = [];
+  pdfPages.innerHTML = "";
+  pageThumbnails.innerHTML = "";
+  editorWorkspace.hidden = false;
+  editorFileName.textContent = file.name;
+  editorPageInfo.textContent = `Página 1 de ${activePdfDocument.numPages}`;
+  editorHint.textContent = "Activa Editar PDF para añadir texto o trazos.";
+  editingEnabled = false;
+  editPdfButton.textContent = "Editar PDF";
+  for (let pageNumber = 1; pageNumber <= activePdfDocument.numPages; pageNumber++) {
+    const page = await activePdfDocument.getPage(pageNumber);
+    const viewport = page.getViewport({ scale: 1.35 });
+    const pageElement = document.createElement("article");
+    pageElement.className = "pdf-page";
+    pageElement.dataset.page = pageNumber;
+    const canvas = document.createElement("canvas");
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+    pageElement.append(canvas);
+    const layer = document.createElement("div");
+    layer.className = "annotation-layer";
+    layer.dataset.page = pageNumber;
+    pageElement.append(layer);
+    pdfPages.append(pageElement);
+    await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
+    attachEditorLayer(layer, pageNumber);
+    const thumbnail = document.createElement("button");
+    thumbnail.className = `thumbnail${pageNumber === 1 ? " active" : ""}`;
+    thumbnail.type = "button";
+    const thumbnailCanvas = document.createElement("canvas");
+    const thumbnailViewport = page.getViewport({ scale: 0.18 });
+    thumbnailCanvas.width = thumbnailViewport.width;
+    thumbnailCanvas.height = thumbnailViewport.height;
+    thumbnail.append(thumbnailCanvas, Object.assign(document.createElement("small"), { textContent: pageNumber }));
+    pageThumbnails.append(thumbnail);
+    page.render({ canvasContext: thumbnailCanvas.getContext("2d"), viewport: thumbnailViewport });
+    thumbnail.addEventListener("click", () => { pageElement.scrollIntoView({ behavior: "smooth", block: "start" }); editorPageInfo.textContent = `Página ${pageNumber} de ${activePdfDocument.numPages}`; document.querySelectorAll(".thumbnail").forEach(item => item.classList.toggle("active", item === thumbnail)); });
+  }
+  selectEditorTool("select");
+  status.textContent = "PDF listo para revisar, editar o exportar.";
+  editorWorkspace.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+document.querySelectorAll("[data-editor-tool]").forEach(button => button.addEventListener("click", () => { if (!editingEnabled) { editingEnabled = true; editPdfButton.textContent = "Edición activa"; } selectEditorTool(button.dataset.editorTool); }));
+editPdfButton.addEventListener("click", () => { if (!activePdfDocument) return; editingEnabled = !editingEnabled; editPdfButton.textContent = editingEnabled ? "Edición activa" : "Editar PDF"; editorHint.textContent = editingEnabled ? "Elige Texto o Dibujar en la barra lateral." : "Edición pausada. Puedes exportar el PDF cuando quieras."; selectEditorTool(editorTool); });
+exportPdfButton.addEventListener("click", async () => {
+  if (!activePdfBytes || !files[0]) return;
+  exportPdfButton.disabled = true;
+  exportPdfButton.textContent = "Exportando…";
+  try {
+    const output = await PDFDocument.load(activePdfBytes.slice(0));
+    const font = await output.embedFont(StandardFonts.Helvetica);
+    pdfAnnotations.forEach(item => { const page = output.getPage(item.page - 1); const { width, height } = page.getSize(); page.drawText(item.text, { x: (item.x / 100) * width, y: height - (item.y / 100) * height - 14, size: 14, font, color: rgb(0.09, 0.25, 0.15) }); });
+    pdfStrokes.forEach(stroke => { const page = output.getPage(stroke.page - 1); const { width, height } = page.getSize(); for (let index = 1; index < stroke.points.length; index++) { const from = stroke.points[index - 1]; const to = stroke.points[index]; page.drawLine({ start: { x: (from.x / 100) * width, y: height - (from.y / 100) * height }, end: { x: (to.x / 100) * width, y: height - (to.y / 100) * height }, thickness: 2, color: rgb(0.46, 0.32, 0.18) }); } });
+    download(new Blob([await output.save()], { type: "application/pdf" }), `${files[0].name.replace(/\.pdf$/i, "")}-editado.pdf`);
+    status.textContent = "PDF editado exportado correctamente.";
+  } catch (error) { console.error(error); status.textContent = "No se pudo exportar el PDF editado."; }
+  exportPdfButton.disabled = false;
+  exportPdfButton.textContent = "Exportar PDF";
+});
 
 window.addEventListener("beforeinstallprompt", event => { event.preventDefault(); installPrompt = event; installButton.hidden = false; });
 installButton.addEventListener("click", async () => { if (!installPrompt) return; installPrompt.prompt(); const result = await installPrompt.userChoice; if (result.outcome === "accepted") installButton.hidden = true; installPrompt = null; });
