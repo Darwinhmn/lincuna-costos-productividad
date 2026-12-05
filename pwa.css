@@ -1,0 +1,1 @@
+.install-button{border:1px solid var(--green);border-radius:7px;padding:8px 12px;background:var(--green);color:white;font:700 13px Inter,ui-sans-serif,sans-serif;cursor:pointer;white-space:nowrap}.install-button[hidden]{display:none}
