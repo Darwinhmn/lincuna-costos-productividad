@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Costos y Productividad — herramientas PDF de Lincuna." />
+    <title>Costos y Productividad | Lincuna</title>
+    <link rel="preconnect" href="https://cdnjs.cloudflare.com" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="#inicio" aria-label="Inicio de Lincuna Documentos">
+        <img class="brand-logo" src="assets/lincuna-logo.png" alt="Compañía Minera Lincuna" />
+        <i></i><b>Documentos</b>
+      </a>
+      <nav aria-label="Navegación principal">
+        <a href="#herramientas">Herramientas</a>
+        <span>La cebolla</span>
+        <a href="#seguridad">Seguridad</a>
+        <button class="text-button" id="suggestionNav">Sugerencias</button>
+      </nav>
+      <button class="profile" aria-label="Perfil"><span>DH</span></button>
+    </header>
+
+    <main id="inicio">
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="contours" aria-hidden="true"></div>
+        <h1 id="hero-title">Costos y Productividad</h1>
+        <p class="credit">Desarrollado por el mejor elemento de Lincuna Darwin Huaman</p>
+
+        <section class="dropzone" id="dropzone" aria-label="Carga de archivos PDF">
+          <svg viewBox="0 0 72 72" aria-hidden="true"><path d="M20 4h25l15 15v45a4 4 0 0 1-4 4H20a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4Z" fill="none" stroke="currentColor" stroke-width="4"/><path d="M45 4v17h15M28 37h20M28 48h16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="4"/></svg>
+          <h2>Arrastra tus archivos PDF aquí</h2>
+          <p>o selecciónalos desde tu equipo</p>
+          <label class="primary-button" for="pdfInput">Seleccionar archivos</label>
+          <input id="pdfInput" type="file" accept="application/pdf" multiple hidden />
+          <small>🔒 Tus archivos se procesan de forma segura en tu navegador.</small>
+        </section>
+        <p class="file-status" id="fileStatus" aria-live="polite">Aún no has seleccionado archivos.</p>
+      </section>
+
+      <section class="tools" id="herramientas" aria-labelledby="tools-title">
+        <div class="section-heading"><p>HERRAMIENTAS PDF</p><h2 id="tools-title">Elige cómo quieres trabajar</h2></div>
+        <div class="tool-grid">
+          <article class="tool-card featured"><div class="tool-icon merge-icon" aria-hidden="true"><svg viewBox="0 0 64 64"><path d="M10 8h29l12 12v35H10zM24 20h30v36H24z"/></svg></div><h3>Unir PDF</h3><p>Combina varios archivos PDF<br />en un solo documento.</p><button data-action="merge">Abrir herramienta <span>→</span></button></article>
+          <article class="tool-card"><div class="tool-icon" aria-hidden="true"><svg viewBox="0 0 64 64"><path d="M8 9h20v46H8zM36 9h20v46H36z"/><path class="dashed" d="M32 4v56"/></svg></div><h3>Dividir PDF</h3><p>Separa un PDF en varios<br />archivos, eligiendo las páginas<br />que necesitas.</p><button data-action="split">Abrir herramienta <span>→</span></button></article>
+          <article class="tool-card"><div class="tool-icon docx" aria-hidden="true"><svg viewBox="0 0 64 64"><path d="M13 5h26l12 12v41H13zM39 5v13h12"/><rect x="5" y="30" width="42" height="18" rx="3"/><text x="26" y="43">DOCX</text></svg></div><h3>PDF a Word</h3><p>Convierte tu PDF en un<br />archivo de Word editable<br />(formato DOCX).</p><button data-action="word">Abrir herramienta <span>→</span></button></article>
+          <article class="tool-card"><div class="tool-icon grid-icon" aria-hidden="true"><svg viewBox="0 0 64 64"><rect x="5" y="5" width="22" height="22" rx="3"/><rect x="37" y="5" width="22" height="22" rx="3"/><rect x="5" y="37" width="22" height="22" rx="3"/><rect x="37" y="37" width="22" height="22" rx="3"/><circle cx="16" cy="16" r="2"/><circle cx="48" cy="16" r="2"/><circle cx="16" cy="48" r="2"/><circle cx="48" cy="48" r="2"/></svg></div><h3>Ordenar PDF</h3><p>Reorganiza las páginas de tu<br />PDF arrastrándolas y soltándolas<br />en el orden que prefieras.</p><button data-action="order">Abrir herramienta <span>→</span></button></article>
+        </div>
+      </section>
+
+      <section class="assurances" id="seguridad" aria-label="Beneficios de la plataforma">
+        <div class="assurance-title">Trabajo seguro,<br />resultados claros</div>
+        <div><span class="assurance-icon">✓</span><h3>Seguridad</h3><p>Tus archivos se procesan de forma confidencial.</p></div>
+        <div><span class="assurance-icon">↗</span><h3>Costos y productividad</h3><p>Visibilidad para optimizar recursos y tiempos.</p></div>
+        <button class="suggestion-card" id="suggestionButton"><span class="assurance-icon">✦</span><span><strong>Sugerencias</strong><small>Propón posibles mejoras para la plataforma.</small></span></button>
+      </section>
+    </main>
+
+    <dialog id="pageDialog" class="dialog">
+      <form method="dialog"><button class="close" aria-label="Cerrar">×</button></form>
+      <h2>Ordenar páginas</h2><p>Arrastra las páginas para definir el orden de salida.</p>
+      <div id="pageList" class="page-list"></div>
+      <button id="downloadOrdered" class="primary-button">Descargar PDF ordenado</button>
+    </dialog>
+
+    <dialog id="suggestionDialog" class="dialog suggestion-dialog">
+      <form method="dialog"><button class="close" aria-label="Cerrar">×</button></form>
+      <p class="eyebrow">MEJORA CONTINUA</p><h2>Comparte una sugerencia</h2><p>Tu idea puede ayudar a mejorar esta plataforma.</p>
+      <form id="suggestionForm">
+        <label for="suggestionText">¿Qué mejora propones?</label>
+        <textarea id="suggestionText" required placeholder="Describe la oportunidad o mejora..."></textarea>
+        <button class="primary-button" type="submit">Enviar sugerencia</button>
+      </form>
+      <p id="suggestionFeedback" class="feedback" aria-live="polite"></p>
+    </dialog>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs" type="module"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/docx/8.5.0/docx.umd.js"></script>
+    <script src="app.js" type="module"></script>
+  </body>
+</html>
