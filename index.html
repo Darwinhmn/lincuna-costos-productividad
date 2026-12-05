@@ -11,6 +11,7 @@
     <link rel="icon" href="assets/pwa-icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="styles.css" />
     <link rel="stylesheet" href="pwa.css" />
+    <link rel="stylesheet" href="editor.css" />
   </head>
   <body>
     <header class="topbar">
@@ -43,6 +44,22 @@
           <small>🔒 Tus archivos se procesan de forma segura en tu navegador.</small>
         </section>
         <p class="file-status" id="fileStatus" aria-live="polite">Aún no has seleccionado archivos.</p>
+      </section>
+
+      <section class="pdf-editor" id="pdfEditor" aria-label="Visor y editor de PDF" hidden>
+        <header class="editor-header">
+          <div><p class="eyebrow">DOCUMENTO ACTIVO</p><strong id="editorFileName">Sin archivo seleccionado</strong></div>
+          <div class="editor-actions"><span id="editorPageInfo">Página —</span><button class="editor-outline" id="editPdfButton">Editar PDF</button><button class="editor-export" id="exportPdfButton">Exportar PDF</button></div>
+        </header>
+        <div class="editor-layout">
+          <aside class="page-thumbnails" aria-label="Miniaturas de páginas"><p>PÁGINAS</p><div id="pageThumbnails"></div></aside>
+          <nav class="editor-tools" aria-label="Herramientas de edición">
+            <button class="active" data-editor-tool="select" title="Seleccionar" aria-label="Seleccionar">↖</button>
+            <button data-editor-tool="text" title="Añadir texto" aria-label="Añadir texto">T</button>
+            <button data-editor-tool="draw" title="Dibujar" aria-label="Dibujar">✎</button>
+          </nav>
+          <div class="pdf-stage"><p class="editor-hint" id="editorHint">Carga un PDF para visualizarlo.</p><div id="pdfPages" class="pdf-pages"></div></div>
+        </div>
       </section>
 
       <section class="tools" id="herramientas" aria-labelledby="tools-title">
