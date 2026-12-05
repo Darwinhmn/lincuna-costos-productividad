@@ -20,6 +20,10 @@ npx serve .
 
 > Las librerías se descargan desde CDN al abrir la página. Los PDF se procesan localmente en el navegador. La conversión a Word extrae texto y no pretende preservar el diseño visual original del PDF.
 
+## Instalación en Windows
+
+La aplicación funciona como una PWA. Al abrirla desde Chrome o Edge a través de HTTPS, aparecerá el botón **Instalar app** en el menú. Selecciónalo para abrir Lincuna PDF desde el menú Inicio como una aplicación independiente.
+
 ## Publicación
 
 El proyecto no requiere compilación. Puede activarse con GitHub Pages usando la rama `main` y la raíz (`/`) como origen.
