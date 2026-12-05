@@ -49,16 +49,19 @@
       <section class="pdf-editor" id="pdfEditor" aria-label="Visor y editor de PDF" hidden>
         <header class="editor-header">
           <div><p class="eyebrow">DOCUMENTO ACTIVO</p><strong id="editorFileName">Sin archivo seleccionado</strong></div>
-          <div class="editor-actions"><span id="editorPageInfo">Página —</span><button class="editor-outline" id="editPdfButton">Editar PDF</button><button class="editor-export" id="exportPdfButton">Exportar PDF</button></div>
+          <div class="editor-actions"><span id="editorPageInfo">Página —</span><button class="editor-outline" id="rotatePageButton">↻ Girar página</button><button class="editor-outline" id="ocrButton">Reconocer texto OCR</button><button class="editor-outline" id="editPdfButton">Editar PDF</button><button class="editor-export" id="exportPdfButton">Exportar PDF</button></div>
         </header>
         <div class="editor-layout">
           <aside class="page-thumbnails" aria-label="Miniaturas de páginas"><p>PÁGINAS</p><div id="pageThumbnails"></div></aside>
           <nav class="editor-tools" aria-label="Herramientas de edición">
             <button class="active" data-editor-tool="select" title="Seleccionar" aria-label="Seleccionar">↖</button>
             <button data-editor-tool="text" title="Añadir texto" aria-label="Añadir texto">T</button>
+            <button data-editor-tool="highlight" title="Resaltar" aria-label="Resaltar">▰</button>
+            <button data-editor-tool="comment" title="Añadir comentario" aria-label="Añadir comentario">▢</button>
+            <button data-editor-tool="signature" title="Añadir firma" aria-label="Añadir firma">✒</button>
             <button data-editor-tool="draw" title="Dibujar" aria-label="Dibujar">✎</button>
           </nav>
-          <div class="pdf-stage"><p class="editor-hint" id="editorHint">Carga un PDF para visualizarlo.</p><div id="pdfPages" class="pdf-pages"></div></div>
+          <div class="pdf-stage"><p class="editor-hint" id="editorHint">Carga tres o más PDF para preparar el lote.</p><section class="ocr-panel" id="ocrPanel" hidden><div><strong>Texto reconocido (OCR)</strong><small>Corrige el texto y aplícalo como una capa editable sobre la página.</small></div><textarea id="ocrText" aria-label="Texto reconocido por OCR"></textarea><button id="applyOcrButton">Aplicar texto corregido</button></section><div id="pdfPages" class="pdf-pages"></div></div>
         </div>
       </section>
 
@@ -101,6 +104,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs" type="module"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/docx/8.5.0/docx.umd.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
     <script src="app.js" type="module"></script>
   </body>
 </html>
