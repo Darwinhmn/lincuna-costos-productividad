@@ -92,6 +92,16 @@
             <p class="editor-hint" id="editorHint" aria-live="polite"></p>
             <form class="ocr-panel" id="ocrPanel" hidden>
               <label id="editFieldLabel" for="ocrText">Texto</label>
+              <div class="correction-style" id="correctionStyle" hidden>
+                <label for="correctionFamily">Fuente</label>
+                <select id="correctionFamily">
+                  <option value="sans">Sin serifas (Helvetica)</option>
+                  <option value="serif">Con serifas (Times)</option>
+                  <option value="mono">Monoespaciada (Courier)</option>
+                </select>
+                <label><input id="correctionBold" type="checkbox" /> Negrita</label>
+                <label><input id="correctionItalic" type="checkbox" /> Cursiva</label>
+              </div>
               <textarea id="ocrText" required aria-labelledby="editFieldLabel"></textarea>
               <div><button type="button" id="cancelEdit">Cancelar</button><button id="applyOcrButton" type="submit">Aplicar</button></div>
             </form>

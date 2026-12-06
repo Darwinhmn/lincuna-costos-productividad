@@ -158,6 +158,24 @@
   resize: vertical;
 }
 
+.correction-style {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: .875rem;
+}
+
+.correction-style select {
+  max-width: 100%;
+  padding: 4px 6px;
+  font: inherit;
+  color: #282921;
+  border: 1px solid #b7bcac;
+  border-radius: 4px;
+  background: #fffdf9;
+}
+
 @media (max-width: 720px) {
   .editor-layout {
     grid-template-columns: 1fr;

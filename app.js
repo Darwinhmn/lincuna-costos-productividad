@@ -2,7 +2,9 @@ import * as pdfjsLib from "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168
 
 const pdfJsBase = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/";
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfJsBase + "pdf.worker.min.mjs";
-const { PDFDocument, StandardFonts, PDFName, PDFHexString, degrees, rgb } = window.PDFLib;
+const { PDFDocument, StandardFonts, PDFName, PDFHexString, degrees, rgb,
+  pushGraphicsState, popGraphicsState, beginText, endText, setFillingColor,
+  setFontAndSize, setCharacterSqueeze, setTextMatrix, showText } = window.PDFLib;
 const ui = Object.fromEntries([...document.querySelectorAll("[id]")].map(element => [element.id, element]));
 const toolButtons = [...document.querySelectorAll("[data-editor-tool]")];
 const markTools = ["highlight", "underline", "strike"];
@@ -19,6 +21,15 @@ const hints = {
   ocr: "Arrastra un rectángulo alrededor del texto que quieres reconocer."
 };
 const MAX_PIXELS = 16_000_000;
+const correctionFaces = {
+  sans: { css: "Arial, sans-serif", pdf: [StandardFonts.Helvetica, StandardFonts.HelveticaBold,
+    StandardFonts.HelveticaOblique, StandardFonts.HelveticaBoldOblique] },
+  serif: { css: '"Times New Roman", serif', pdf: [StandardFonts.TimesRoman, StandardFonts.TimesRomanBold,
+    StandardFonts.TimesRomanItalic, StandardFonts.TimesRomanBoldItalic] },
+  mono: { css: '"Courier New", monospace', pdf: [StandardFonts.Courier, StandardFonts.CourierBold,
+    StandardFonts.CourierOblique, StandardFonts.CourierBoldOblique] }
+};
+const defaultCorrectionFace = { family: "sans", bold: false, italic: false };
 const originals = [];
 const undo = [];
 const redo = [];
@@ -373,10 +384,12 @@ function overlayShape(group, edit) {
     group.append(marker);
   }
   if (["text", "signature", "revision"].includes(edit.type)) {
-    const label = svg("text", { x, y: y + edit.size, fill: edit.type === "revision" ? "#161616" : "#315f3c",
-      "font-size": edit.size, "font-family": "Arial, sans-serif", "font-style": edit.type === "signature" ? "italic" : "normal" });
+    const face = edit.face ?? defaultCorrectionFace;
+    const label = svg("text", { x, y: edit.baseline ?? y + edit.size, fill: edit.type === "revision" ? "#161616" : "#315f3c",
+      "font-size": edit.size, "font-family": correctionFaces[face.family].css, "font-weight": face.bold ? "bold" : "normal",
+      "font-style": face.italic || edit.type === "signature" ? "italic" : "normal" });
     if (edit.type === "revision") {
-      const measurement = measureText(edit.text, edit.size);
+      const measurement = measureText(edit.text, edit.size, face);
       if (measurement > width - 1) {
         label.setAttribute("textLength", width - 1);
         label.setAttribute("lengthAdjust", "spacingAndGlyphs");
@@ -387,10 +400,21 @@ function overlayShape(group, edit) {
   }
 }
 
-function measureText(text, size) {
+function measureText(text, size, face) {
   const context = document.createElement("canvas").getContext("2d");
-  context.font = `${size}px Arial`;
+  context.font = `${face.italic ? "italic" : "normal"} ${face.bold ? 700 : 400} ${size}px ${correctionFaces[face.family].css}`;
   return context.measureText(text).width;
+}
+
+function findCorrectionFace(pdfPage, item, style) {
+  // PDF.js exposes translated font metadata after rendering the page.
+  const font = pdfPage.commonObjs.has(item.fontName) ? pdfPage.commonObjs.get(item.fontName) : null;
+  const names = [font?.name, font?.systemFontInfo?.css, font?.fallbackName, style?.fontFamily].join(" ").toLowerCase();
+  const family = /courier|mono|consolas|fixed/.test(names) ? "mono"
+    : /times|cambria|georgia|garamond|palatino|bookman|baskerville|constantia|(?:^|[ ,])serif(?:$|[ ,])/.test(names) ? "serif"
+    : "sans";
+  return { family, bold: Boolean(font?.bold || font?.black || /bold|demi|black|heavy/.test(names)),
+    italic: Boolean(font?.italic || /italic|oblique|slanted/.test(names)) };
 }
 
 function renderOverlay(layer, model, viewport) {
@@ -415,9 +439,28 @@ function showEdit(model, edit, label, text = "") {
   ui.editFieldLabel.textContent = label;
   ui.ocrText.value = text;
   ui.ocrText.rows = edit.type === "comment" ? 3 : 1;
+  ui.correctionStyle.hidden = edit.type !== "revision";
+  const face = edit.face ?? defaultCorrectionFace;
+  ui.correctionFamily.value = face.family;
+  ui.correctionBold.checked = face.bold;
+  ui.correctionItalic.checked = face.italic;
+  updateCorrectionPreview();
   ui.ocrPanel.hidden = false;
   ui.ocrText.focus({ preventScroll: true });
   ui.ocrText.select();
+}
+
+function readCorrectionFace() {
+  return { family: ui.correctionFamily.value, bold: ui.correctionBold.checked, italic: ui.correctionItalic.checked };
+}
+
+function updateCorrectionPreview() {
+  if (ui.correctionStyle.hidden) {
+    ui.ocrText.style.font = "";
+    return;
+  }
+  const face = readCorrectionFace();
+  ui.ocrText.style.font = `${face.italic ? "italic" : "normal"} ${face.bold ? 700 : 400} 16px ${correctionFaces[face.family].css}`;
 }
 
 async function reviseText(model, viewport, point) {
@@ -426,15 +469,16 @@ async function reviseText(model, viewport, point) {
   if (pages[activeIndex()] !== model || model.rotation !== viewport.rotation || tool !== "revise" || busy) return;
   for (const item of content.items) {
     if (!item.str?.trim()) continue;
-    const [a, b, c, d, x, baseline] = pdfjsLib.Util.transform(viewport.transform, item.transform);
+    const [a, b, , d, x, baseline] = pdfjsLib.Util.transform(viewport.transform, item.transform);
     if (a <= 0 || Math.abs(b) > 0.1) continue;
-    const size = Math.hypot(c, d);
-    const ascent = content.styles[item.fontName]?.ascent ?? 0.8;
+    const size = Math.abs(d);
+    const style = content.styles[item.fontName];
+    const ascent = style?.ascent ?? 0.8;
     const width = item.width * Math.hypot(...viewport.transform.slice(0, 2));
     const y = baseline - Math.max(1, ascent) * size;
     if (width < 2 || point.x < x || point.x > x + width || point.y < y || point.y > baseline + size * 0.25) continue;
-    showEdit(model, { type: "revision", rotation: model.rotation, x, y,
-      width, height: baseline + size * 0.25 - y, size: baseline - y }, "Corrección visual del bloque", item.str);
+    showEdit(model, { type: "revision", rotation: model.rotation, x, y, baseline,
+      width, height: baseline + size * 0.25 - y, size, face: findCorrectionFace(pdfPage, item, style) }, "Corrección visual del bloque", item.str);
     return;
   }
   setHint("No se encontró texto horizontal en este punto. Si es un escaneo, usa OCR y selecciona la zona.");
@@ -565,12 +609,28 @@ function drawEdit(output, page, model, edit, fonts) {
     });
     page.node.addAnnot(output.context.register(note));
   }
-  if (["text", "signature", "revision"].includes(type)) {
+  if (type === "revision") {
+    const face = edit.face ?? defaultCorrectionFace;
+    const font = fonts[correctionFaces[face.family].pdf[Number(face.bold) + 2 * Number(face.italic)]];
+    const size = edit.size * factor;
+    const baseline = point(x, edit.baseline ?? y + edit.size);
+    const direction = point(x + 1, edit.baseline ?? y + edit.size);
+    const cos = (direction.x - baseline.x) / factor;
+    const sin = (direction.y - baseline.y) / factor;
+    const naturalWidth = font.widthOfTextAtSize(edit.text, size);
+    const squeeze = Math.min(100, 100 * (width - 1) * factor / naturalWidth);
+    const fontKey = page.node.newFontDictionary(font.name, font.ref);
+    page.pushOperators(pushGraphicsState(), beginText(), setFillingColor(rgb(0.086, 0.086, 0.086)),
+      setFontAndSize(fontKey, size), setCharacterSqueeze(squeeze),
+      setTextMatrix(cos, sin, -sin, cos, baseline.x, baseline.y), showText(font.encodeText(edit.text)),
+      endText(), popGraphicsState());
+  }
+  if (["text", "signature"].includes(type)) {
     const font = type === "signature" ? fonts.italic : fonts.normal;
     const size = edit.size * factor;
     const textOptions = { ...point(x, y + edit.size), rotate: rotation, font, size,
-      color: type === "revision" ? rgb(0.086, 0.086, 0.086) : rgb(0.19, 0.37, 0.24) };
-    const available = type === "revision" ? (width - 1) * factor : (viewport.width - x) * factor;
+      color: rgb(0.19, 0.37, 0.24) };
+    const available = (viewport.width - x) * factor;
     const measured = font.widthOfTextAtSize(edit.text, size);
     page.drawText(edit.text, { ...textOptions, size: Math.min(size, size * Math.max(1, available) / measured) });
   }
@@ -586,6 +646,14 @@ async function exportPdf(models = pages, name = "lincuna-lote-editado.pdf") {
   try {
     const output = await PDFDocument.create();
     const fonts = { normal: await output.embedFont(StandardFonts.Helvetica), italic: await output.embedFont(StandardFonts.HelveticaOblique) };
+    for (const model of models) {
+      for (const edit of model.edits) {
+        if (edit.type !== "revision") continue;
+        const face = edit.face ?? defaultCorrectionFace;
+        const name = correctionFaces[face.family].pdf[Number(face.bold) + 2 * Number(face.italic)];
+        fonts[name] ??= await output.embedFont(name);
+      }
+    }
     const copied = new Map();
     for (const [sourceIndex, source] of originals.entries()) {
       const group = models.filter(model => model.source === sourceIndex);
@@ -637,6 +705,7 @@ ui.undoButton.onclick = () => restore(undo, redo);
 ui.redoButton.onclick = () => restore(redo, undo);
 ui.exportPdfButton.onclick = () => exportPdf();
 ui.cancelEdit.onclick = () => { closeEdit(); setHint(); };
+ui.correctionStyle.addEventListener("change", updateCorrectionPreview);
 ui.ocrPanel.addEventListener("submit", event => {
   event.preventDefault();
   if (busy || !pendingEdit || pages[activeIndex()] !== pendingEdit.model) return;
@@ -651,7 +720,7 @@ ui.ocrPanel.addEventListener("submit", event => {
       return;
     }
   }
-  if (edit.type === "revision") edit.size = Math.min(edit.size, edit.size * (edit.width - 1) / measureText(text, edit.size));
+  if (edit.type === "revision") edit.face = readCorrectionFace();
   addEdit(model, { ...edit, text });
   closeEdit();
   setHint(edit.type === "revision" ? "Corrección visual aplicada. El texto original sigue en el archivo." : "Cambio aplicado.");
