@@ -358,9 +358,24 @@ function clearBatch() {
   undo.length = redo.length = 0;
   ui.pdfPages.replaceChildren();
   ui.pageThumbnails.replaceChildren();
+  ui.pdfStage.scrollTo(0, 0);
   ui.pdfEditor.hidden = true;
+  ui.extraExport.open = false;
   ui.pdfInput.value = "";
+  document.body.classList.remove("is-editing-batch");
+  for (const group of quickTools) {
+    group.open = false;
+    delete group.dataset.currentTool;
+    updateQuickButton(group);
+  }
   setTool("pan");
+}
+
+function returnToStart(message) {
+  clearBatch();
+  ui.fileStatus.textContent = message;
+  window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+  ui["hero-title"].focus({ preventScroll: true });
 }
 
 async function loadFiles(selection) {
@@ -396,10 +411,11 @@ async function loadFiles(selection) {
       id: crypto.randomUUID(), source: sourceIndex, index, rotation: page.rotate, edits: []
     })));
     selectedId = pages[0]?.id;
-    ui.fileStatus.textContent = `${files.length} PDF listos para editar.`;
     ui.pdfEditor.hidden = false;
+    document.body.classList.add("is-editing-batch");
+    window.scrollTo({ top: 0, left: 0, behavior: "instant" });
     refreshPages();
-    ui.pdfEditor.scrollIntoView({ block: "start" });
+    ui.editorFileName.focus({ preventScroll: true });
   } catch (error) {
     for (const source of loaded) source.pdf.destroy().catch(console.error);
     console.error(error);
@@ -1058,6 +1074,7 @@ async function exportPdf(models = pages, name = "lincuna-lote-editado.pdf") {
   if (pendingEdit?.dirty && !commitInlineEdit()) return;
   busy = true;
   ui.exportPdfButton.disabled = true;
+  ui.resetBatchButton.disabled = true;
   ui.pdfInput.disabled = true;
   ui.exportPdfButton.textContent = "Exportando…";
   closeEdit();
@@ -1085,9 +1102,7 @@ async function exportPdf(models = pages, name = "lincuna-lote-editado.pdf") {
       for (const edit of model.edits) await drawEdit(output, page, model, edit, fonts);
     }
     download(await output.save(), name);
-    clearBatch();
-    ui.fileStatus.textContent = "PDF exportado. Selecciona o arrastra archivos para empezar otro lote.";
-    ui.dropzone.scrollIntoView({ block: "center" });
+    returnToStart("PDF exportado. Selecciona o arrastra archivos para empezar otro lote.");
   } catch (error) {
     console.error(error);
     setHint("No se pudo exportar el PDF. El lote sigue abierto.");
@@ -1095,6 +1110,7 @@ async function exportPdf(models = pages, name = "lincuna-lote-editado.pdf") {
     busy = false;
     ui.pdfInput.disabled = false;
     ui.exportPdfButton.disabled = false;
+    ui.resetBatchButton.disabled = false;
     ui.exportPdfButton.textContent = "Exportar PDF";
   }
 }
@@ -1158,7 +1174,8 @@ for (const group of quickTools) {
   });
 }
 document.addEventListener("pointerdown", event => {
-  if (pendingEdit && !ui.ocrPanel.contains(event.target)) {
+  const reset = event.target.closest?.("#resetBatchButton, #resetBatchDialog");
+  if (pendingEdit && !reset && !ui.ocrPanel.contains(event.target)) {
     if (pendingEdit.dirty) {
       if (!commitInlineEdit()) {
         event.preventDefault();
@@ -1167,6 +1184,7 @@ document.addEventListener("pointerdown", event => {
       }
     } else closeEdit();
   }
+  if (!ui.extraExport.contains(event.target)) ui.extraExport.open = false;
   for (const group of quickTools) if (!group.contains(event.target)) group.open = false;
   if (event.target.closest?.(".pdf-text-layer")) {
     setSelectedMark(null);
@@ -1175,12 +1193,15 @@ document.addEventListener("pointerdown", event => {
   }
 }, true);
 document.addEventListener("keydown", event => {
-  if (ui.pdfEditor.hidden || ui.signatureDialog.open || ui.suggestionDialog.open) return;
+  if (ui.pdfEditor.hidden || ui.signatureDialog.open || ui.suggestionDialog.open || ui.resetBatchDialog.open) return;
   const openMenu = quickTools.find(group => group.open);
   if (event.key === "Escape") {
     if (openMenu) {
       openMenu.open = false;
       openMenu.querySelector("summary").focus();
+    } else if (ui.extraExport.open) {
+      ui.extraExport.open = false;
+      ui.extraExport.querySelector("summary").focus();
     } else if (!ui.ocrPanel.hidden) closeEdit();
     else setTool("pan");
   } else if (event.key === "Delete" && selectedMark && !event.target.closest?.("input, textarea, select, [contenteditable]")) {
@@ -1294,6 +1315,20 @@ ui.removePage.onclick = removePage;
 ui.undoButton.onclick = () => restore(undo, redo);
 ui.redoButton.onclick = () => restore(redo, undo);
 ui.exportPdfButton.onclick = () => exportPdf();
+ui.resetBatchButton.onclick = () => {
+  if (busy || !pages.length) return;
+  if (!undo.length && !pendingEdit?.dirty) {
+    returnToStart("Selecciona o arrastra los PDF para empezar otro lote.");
+    return;
+  }
+  ui.resetBatchDialog.returnValue = "";
+  ui.resetBatchDialog.showModal();
+};
+ui.resetBatchDialog.addEventListener("close", () => {
+  if (ui.resetBatchDialog.returnValue === "restart" && !busy) {
+    returnToStart("Lote reiniciado. Selecciona o arrastra otros PDF.");
+  }
+});
 ui.cancelEdit.onclick = () => { closeEdit(); setHint(); };
 ui.ocrPanel.addEventListener("input", () => {
   if (pendingEdit) pendingEdit.dirty = true;
@@ -1363,44 +1398,32 @@ new ResizeObserver(() => {
 }).observe(ui.pdfStage);
 window.addEventListener("resize", scheduleRender);
 
-async function runCard(action) {
-  if (busy) return;
-  if (!pages.length) { ui.pdfInput.click(); return; }
-  if (action === "order") {
-    ui.pdfEditor.scrollIntoView({ block: "start" });
-    return;
-  }
-  if (action === "merge") {
-    await exportPdf(pages, "lincuna-pdf-unido.pdf");
-    return;
-  }
-  if (action === "split") {
-    await exportPdf([pages[activeIndex()]], "lincuna-pagina-extraida.pdf");
-    return;
-  }
-  if (action === "word") {
+ui.splitPdfButton.onclick = () => {
+  ui.extraExport.open = false;
+  const page = pages[activeIndex()];
+  if (page) exportPdf([page], "lincuna-pagina-extraida.pdf");
+};
+ui.exportWordButton.onclick = async () => {
+  if (busy || !pages.length) return;
+  ui.extraExport.open = false;
+  busy = true;
+  try {
     const { Document, Paragraph, Packer } = window.docx;
     const sections = [];
-    busy = true;
-    try {
-      for (const model of pages) {
-        const content = await originals[model.source].pages[model.index].getTextContent();
-        const lines = content.items.map(item => (item.str ?? "") + (item.hasEOL ? "\n" : " ")).join("").trim().split("\n");
-        sections.push({ children: lines.map(text => new Paragraph(text)) });
-      }
-      download(await Packer.toBlob(new Document({ sections })), "lincuna-texto.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
-      ui.fileStatus.textContent = "Se descargó el texto seleccionable del lote en Word.";
-    } finally {
-      busy = false;
+    for (const model of pages) {
+      const content = await originals[model.source].pages[model.index].getTextContent();
+      const lines = content.items.map(item => (item.str ?? "") + (item.hasEOL ? "\n" : " ")).join("").trim().split("\n");
+      sections.push({ children: lines.map(text => new Paragraph(text)) });
     }
-  }
-}
-for (const button of document.querySelectorAll("[data-action]")) {
-  button.addEventListener("click", () => runCard(button.dataset.action).catch(error => {
+    download(await Packer.toBlob(new Document({ sections })), "lincuna-texto.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+    setHint("Se descargó el texto seleccionable del lote en Word.");
+  } catch (error) {
     console.error(error);
-    ui.fileStatus.textContent = "No se pudo completar la operación.";
-  }));
-}
+    setHint("No se pudo exportar el texto a Word.");
+  } finally {
+    busy = false;
+  }
+};
 
 function openSuggestions() { ui.suggestionDialog.showModal(); }
 ui.suggestionButton.onclick = ui.suggestionNav.onclick = openSuggestions;

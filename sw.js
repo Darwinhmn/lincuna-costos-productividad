@@ -1,4 +1,4 @@
-const CACHE_NAME = "lincuna-pdf-v8";
+const CACHE_NAME = "lincuna-pdf-v9";
 const APP_SHELL = ["./", "./index.html", "./styles.css", "./pwa.css", "./editor.css", "./app.js", "./signature.js", "./text-style.js", "./manifest.webmanifest", "./assets/lincuna-logo.png", "./assets/pwa-icon.svg"];
 
 self.addEventListener("install", event => {

@@ -9,6 +9,24 @@
 
 .pdf-editor [hidden] { display: none; }
 
+body.is-editing-batch { overflow: hidden; }
+.is-editing-batch :is(.topbar, .hero, .tools, .assurances) { display: none; }
+.is-editing-batch main { max-width: none; }
+.is-editing-batch .pdf-editor:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  max-width: none;
+  margin: 0;
+  border: 0;
+}
+.is-editing-batch .editor-layout {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+
 .editor-header, .viewer-bar {
   display: flex;
   align-items: center;
@@ -42,6 +60,14 @@
   border-color: var(--editor-green);
   color: #fff;
 }
+
+.extra-export { position: relative; }
+.extra-export summary { cursor: pointer; }
+.extra-export .quick-menu { top: calc(100% + 4px); left: auto; right: 0; }
+.reset-dialog { max-width: 390px; }
+.reset-dialog form { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+.reset-dialog form button { padding: 9px 12px; border-radius: 6px; font: inherit; cursor: pointer; }
+.reset-dialog button[value="cancel"] { background: #fffdf9; color: #315f3c; border: 1px solid #b7bcac; }
 
 .viewer-bar { justify-content: center; gap: 8px; font-size: .9rem; }
 .viewer-bar output { min-width: 4ch; text-align: center; }
