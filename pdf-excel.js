@@ -1,4 +1,5 @@
 import { detectGrid, makeTable, ocrTokens, removeGridFromOcr, spreadsheetValue } from "./table-extraction.js";
+import { assembleWorkbook, cleanPageForOcr, extractPageTables, pageAsText } from "./document-tables.js";
 
 const workbookMime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 const excelJsUrl = "https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js";
@@ -61,6 +62,25 @@ async function pdfTokens({ pdfPage, viewport }, region, transform) {
   });
 }
 
+async function readScan(image, region, worker, { wholePage = false } = {}) {
+  const context = image.getContext("2d");
+  const pixels = context.getImageData(0, 0, image.width, image.height);
+  if (wholePage) cleanPageForOcr(context, pixels);
+  else {
+    const clean = removeGridFromOcr(pixels);
+    if (clean) context.putImageData(clean, 0, 0);
+  }
+  const modes = wholePage ? ["11", "6"] : ["6", "11"];
+  let tokens = [];
+  for (const mode of modes) {
+    await worker.setParameters({ tessedit_pageseg_mode: mode });
+    const { data } = await worker.recognize(image, {}, { tsv: true });
+    tokens = ocrTokens(data.tsv, region, image.width, image.height);
+    if (tokens.length) break;
+  }
+  return { tokens, pixels };
+}
+
 function columnLabel(index) {
   let label = "";
   for (let number = index + 1; number; number = Math.floor((number - 1) / 26)) {
@@ -70,6 +90,12 @@ function columnLabel(index) {
 }
 
 function typedCell(sheet, row, column) {
+  if (sheet.rowContext) {
+    const text = sheet.rows[row][column].text;
+    const format = sheet.rowContext[row]?.[column];
+    return sheet.headerRows.has(row) || !format ? { value: text || null }
+      : spreadsheetValue(text, format.type, format.heading, format.decimal);
+  }
   if (sheet.headers && row === 0) return { value: sheet.rows[row][column].text };
   const header = sheet.headers ? sheet.rows[0][column].text : "";
   return spreadsheetValue(sheet.rows[row][column].text, sheet.types[column], header, sheet.decimal);
@@ -91,33 +117,43 @@ async function writeWorkbook(sheets) {
   const workbook = new Workbook();
   const used = new Set();
   sheets.forEach((sheet, index) => {
-    const options = sheet.headers ? { views: [{ state: "frozen", ySplit: 1 }] } : {};
+    const headerRows = sheet.headerRows ?? new Set(sheet.headers ? [0] : []);
+    const leadingHeader = headerRows.values().next().value;
+    const options = leadingHeader <= 1 ? { views: [{ state: "frozen", ySplit: leadingHeader + 1 }] } : {};
     const worksheet = workbook.addWorksheet(sheetName(sheet.name, index, used), options);
     sheet.rows.forEach((row, rowIndex) => row.forEach((cell, column) => {
       const target = worksheet.getCell(rowIndex + 1, column + 1);
       const typed = typedCell(sheet, rowIndex, column);
       target.value = typed.value;
       if (typed.format) target.numFmt = typed.format;
-      if (cell.text.includes("\n")) target.alignment = { wrapText: true };
-      if (sheet.headers && rowIndex === 0) {
+      if (cell.text.includes("\n")) {
+        target.alignment = { wrapText: true, vertical: "top" };
+        const row = worksheet.getRow(rowIndex + 1);
+        row.height = Math.max(row.height || 15, 15 * cell.text.split("\n").length);
+      }
+      if (headerRows.has(rowIndex)) {
         target.font = { bold: true, color: { argb: "FFFFFFFF" } };
         target.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF315F3C" } };
       } else if (cell.review || typed.review) {
         target.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFEAB3" } };
       }
     }));
+    sheet.rows.forEach((row, rowIndex) => row.forEach((cell, column) => {
+      if (cell.span > 1) worksheet.mergeCells(rowIndex + 1, column + 1, rowIndex + 1, column + cell.span);
+    }));
     sheet.types.forEach((_, column) => {
       const longest = Math.max(...sheet.rows.map(row => Math.max(...row[column].text.split("\n").map(line => line.length))));
       worksheet.getColumn(column + 1).width = Math.max(12, Math.min(48, longest + 3));
     });
-    if (sheet.headers && sheet.rows.length > 1) {
-      worksheet.autoFilter = { from: "A1", to: columnLabel(sheet.types.length - 1) + sheet.rows.length };
+    if (leadingHeader !== undefined && sheet.filtered !== false && sheet.rows.length > leadingHeader + 1 &&
+        !sheet.rows[leadingHeader].some(cell => cell.span > 1)) {
+      worksheet.autoFilter = { from: "A" + (leadingHeader + 1), to: columnLabel(sheet.types.length - 1) + sheet.rows.length };
     }
   });
   return workbook.xlsx.writeBuffer();
 }
 
-export function configurePdfExcel(ui, { source, transform, download }) {
+export function configurePdfExcel(ui, { source, sourceId, imageOps, transform, download }) {
   const sheets = [];
   let sheetIndex = -1;
   let nextSheet = 1;
@@ -127,11 +163,18 @@ export function configurePdfExcel(ui, { source, transform, download }) {
   let busy = false;
   let previewId = 0;
   let renderTask;
+  let activePage = 0;
+  let pageCount = 0;
+  let automatic;
 
   const currentSheet = () => sheets[sheetIndex];
   const say = message => { ui.excelStatus.textContent = message; };
 
   function controls() {
+    ui.excelAutoOptions.inert = busy;
+    ui.excelConvert.disabled = busy || !pageCount;
+    ui.excelCancel.hidden = !automatic;
+    ui.excelCancel.disabled = automatic?.signal.aborted ?? false;
     ui.excelPage.disabled = busy;
     ui.excelMethod.disabled = busy;
     ui.excelWholePage.disabled = busy || !documentPage;
@@ -145,6 +188,13 @@ export function configurePdfExcel(ui, { source, transform, download }) {
     ui.excelSheet.disabled = busy;
     ui.excelAddRow.disabled = (currentSheet()?.rows.length ?? 0) >= maxRows;
     ui.excelAddCol.disabled = (currentSheet()?.types.length ?? 0) >= maxColumns;
+  }
+
+  async function createOcr(update) {
+    if (!window.Tesseract) throw Error("No se pudo cargar OCR. Verifica tu conexión e inténtalo de nuevo.");
+    return window.Tesseract.createWorker("spa+eng", 1, { logger: message => {
+      if (message.status === "recognizing text") update(Math.round(message.progress * 100));
+    } });
   }
 
   function paintSelection(position) {
@@ -328,6 +378,14 @@ export function configurePdfExcel(ui, { source, transform, download }) {
   };
 
   ui.excelPage.onchange = preview;
+  ui.excelAdvanced.querySelector("summary").addEventListener("click", event => {
+    if (busy) event.preventDefault();
+  });
+  ui.excelAdvanced.ontoggle = () => {
+    if (!ui.excelDialog.open || busy) return;
+    if (ui.excelAdvanced.open) void preview();
+    else releasePage();
+  };
   ui.excelSheet.onchange = () => {
     sheetIndex = Number(ui.excelSheet.value);
     showSheet();
@@ -366,6 +424,97 @@ export function configurePdfExcel(ui, { source, transform, download }) {
   };
   ui.excelDialog.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
   ui.excelDialog.addEventListener("close", () => { if (!ui.excelDialog.open) releasePage(); });
+  ui.excelCancel.onclick = () => {
+    if (!automatic) return;
+    automatic.abort();
+    controls();
+    say("Cancelando al terminar la página actual…");
+  };
+  ui.excelConvert.onclick = async () => {
+    if (busy || !pageCount) return;
+    const scope = ui.excelScope.value;
+    const method = ui.excelAutoMethod.value;
+    const grouping = ui.excelGrouping.value;
+    const includeText = ui.excelIncludeText.checked;
+    const indices = Array.from({ length: pageCount }, (_, index) => index)
+      .filter(index => scope === "all" || (scope === "page" ? index === activePage : sourceId(index) === sourceId(activePage)));
+    busy = true;
+    automatic = new AbortController();
+    const { signal } = automatic;
+    controls();
+    let worker;
+    let progressLabel = "";
+    const results = [];
+    const skipped = [];
+    const withoutData = [];
+    try {
+      for (const [step, index] of indices.entries()) {
+        if (signal.aborted) return;
+        progressLabel = "Página " + (index + 1) + " · " + (step + 1) + " de " + indices.length;
+        say(progressLabel + " · Detectando tablas…");
+        try {
+          const page = await source(index);
+          if (!page.canCopy) { skipped.push(index + 1); continue; }
+          const full = { x: 0, y: 0, width: page.viewport.width, height: page.viewport.height };
+          let tokens = method === "ocr" ? [] : await pdfTokens(page, full, transform);
+          let tables = [];
+          let outside = tokens;
+          if (tokens.length) {
+            const image = await renderCrop(page, full, 1.55);
+            const pixels = image.getContext("2d").getImageData(0, 0, image.width, image.height);
+            ({ tables, outside } = extractPageTables(tokens, pixels, full));
+          }
+          const scannedWithOverlay = method === "auto" && !tables.length && tokens.length > 0 && tokens.length < 20 &&
+            (await page.pdfPage.getOperatorList()).fnArray.some(operation => imageOps.includes(operation));
+          if (method === "ocr" || scannedWithOverlay || (method === "auto" && !tokens.length)) {
+            if (signal.aborted) return;
+            if (!worker) {
+              say(progressLabel + " · Preparando OCR…");
+              worker = await createOcr(percent => { if (!signal.aborted) say(progressLabel + " · OCR " + percent + "%"); });
+            }
+            const image = await renderCrop(page, full, 3);
+            const scan = await readScan(image, full, worker, { wholePage: true });
+            const fromScan = extractPageTables(scan.tokens, scan.pixels, full);
+            if (fromScan.tables.length || scan.tokens.length > tokens.length) {
+              tokens = scan.tokens;
+              ({ tables, outside } = fromScan);
+            }
+          }
+          if (tokens.length) results.push({ number: index + 1, source: sourceId(index), tables,
+            text: includeText || !tables.length ? pageAsText(outside) : [] });
+          else withoutData.push(index + 1);
+        } catch (error) {
+          console.error(error);
+          skipped.push(index + 1);
+        }
+      }
+      if (signal.aborted) return;
+      const workbook = assembleWorkbook(results, grouping);
+      const omissions = entries => entries.length > 8 ? entries.slice(0, 8).join(", ") + " y " + (entries.length - 8) + " más" : entries.join(", ");
+      const note = (skipped.length ? " Páginas omitidas por restricciones o errores: " + omissions(skipped) + "." : "") +
+        (withoutData.length ? " Páginas sin texto utilizable: " + omissions(withoutData) + "." : "");
+      if (!workbook.length) {
+        say("No se encontraron datos para convertir." + note);
+        return;
+      }
+      say("Preparando el archivo de Excel…");
+      const xlsx = await writeWorkbook(workbook);
+      if (signal.aborted) return;
+      download(xlsx, "lincuna-conversion.xlsx", workbookMime);
+      const textPages = results.filter(result => !result.tables.length).length;
+      const keptText = textPages ? " Páginas sin tablas exportadas como texto: " + textPages + "." : "";
+      say("Descarga iniciada · " + workbook.length + (workbook.length === 1 ? " hoja." : " hojas.") + keptText + note);
+    } catch (error) {
+      console.error(error);
+      say(error.message?.startsWith("No se pudo") ? error.message : "No se pudo generar el Excel. Prueba con una selección de páginas más pequeña.");
+    } finally {
+      if (worker) await worker.terminate().catch(console.error);
+      if (signal.aborted) say("Conversión cancelada. El lote de PDF sigue abierto.");
+      automatic = null;
+      busy = false;
+      controls();
+    }
+  };
   ui.excelExtract.onclick = async () => {
     if (busy || !region || !documentPage) return;
     busy = true;
@@ -381,25 +530,12 @@ export function configurePdfExcel(ui, { source, transform, download }) {
       }
       const useOcr = !tokens.length;
       const image = await renderCrop(documentPage, region, useOcr ? 3 : 1.7);
-      const context = image.getContext("2d");
-      const pixels = context.getImageData(0, 0, image.width, image.height);
+      let pixels;
       if (useOcr) {
-        if (!window.Tesseract) throw Error("No se pudo cargar OCR. Verifica tu conexión e inténtalo de nuevo.");
         say("Preparando OCR en español e inglés…");
-        worker = await window.Tesseract.createWorker("spa+eng", 1, { logger: message => {
-          if (message.status === "recognizing text") say("Reconociendo texto… " + Math.round(message.progress * 100) + "%");
-        } });
-        await worker.setParameters({ tessedit_pageseg_mode: "6" });
-        const clean = removeGridFromOcr(pixels);
-        if (clean) context.putImageData(clean, 0, 0);
-        const { data } = await worker.recognize(image, {}, { tsv: true });
-        tokens = ocrTokens(data.tsv, region, image.width, image.height);
-        if (!tokens.length) {
-          await worker.setParameters({ tessedit_pageseg_mode: "11" });
-          const retry = await worker.recognize(image, {}, { tsv: true });
-          tokens = ocrTokens(retry.data.tsv, region, image.width, image.height);
-        }
-      }
+        worker = await createOcr(percent => say("Reconociendo texto… " + percent + "%"));
+        ({ tokens, pixels } = await readScan(image, region, worker));
+      } else pixels = image.getContext("2d").getImageData(0, 0, image.width, image.height);
       if (!tokens.length) {
         say("No se encontró texto. Selecciona otra zona o prueba una página más nítida.");
         return;
@@ -449,13 +585,23 @@ export function configurePdfExcel(ui, { source, transform, download }) {
   };
   return {
     open(count, index) {
+      pageCount = count;
+      activePage = Math.max(0, index);
+      ui.excelScope.replaceChildren(new Option("Todo el lote (" + count + (count === 1 ? " página)" : " páginas)"), "all"),
+        new Option("PDF de la página actual", "source"), new Option("Página actual (" + (activePage + 1) + ")", "page"));
       ui.excelPage.replaceChildren(...Array.from({ length: count }, (_, page) =>
-        new Option(String(page + 1), String(page), false, page === index)));
+        new Option(String(page + 1), String(page), false, page === activePage)));
+      say("");
+      ui.excelAdvanced.open = false;
       if (!ui.excelDialog.open) ui.excelDialog.showModal();
       showSheet();
-      void preview();
     },
     reset() {
+      pageCount = 0;
+      ui.excelAdvanced.open = false;
+      ui.excelAutoMethod.value = "auto";
+      ui.excelGrouping.value = "auto";
+      ui.excelIncludeText.checked = false;
       sheets.length = 0;
       sheetIndex = -1;
       nextSheet = 1;

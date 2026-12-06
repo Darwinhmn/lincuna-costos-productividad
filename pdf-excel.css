@@ -9,6 +9,7 @@
 }
 .excel-dialog button { font: inherit; cursor: pointer; }
 .excel-dialog button:disabled { opacity: .5; cursor: default; }
+.excel-dialog:not(:has(.excel-advanced[open])) { width: min(730px, calc(100% - 28px)); }
 .excel-dialog [hidden] { display: none !important; }
 .excel-heading, .excel-footer {
   display: flex;
@@ -19,6 +20,15 @@
 }
 .excel-heading { border-bottom: 1px solid var(--line); }
 .excel-heading p, .excel-footer p { margin: 0; color: #514839; }
+.excel-auto { display: grid; gap: 14px; padding: 16px clamp(12px, 2vw, 26px); }
+.excel-auto h3 { margin: 0; font-size: 1.05rem; }
+.excel-auto-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.excel-auto-options label { display: grid; gap: 4px; font-size: .9rem; }
+.excel-auto-options .excel-include-text { display: flex; align-items: center; gap: 6px; align-self: end; }
+.excel-advanced { border-top: 1px solid var(--line); }
+.excel-advanced > summary { color: #315f3c; cursor: pointer; padding: 12px clamp(12px, 2vw, 26px); }
+.excel-manual-actions { padding: 0 clamp(12px, 2vw, 26px) 12px; display: flex; justify-content: flex-end; }
+.excel-footer:not(:has(p:not(:empty))) { display: none; }
 .excel-workspace {
   display: grid;
   grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
@@ -30,7 +40,7 @@
 .excel-workspace p { font-size: .88rem; color: #514839; }
 .excel-controls { display: flex; align-items: end; gap: 6px 10px; flex-wrap: wrap; }
 .excel-controls label, #excelSheetLabel { font-size: .86rem; }
-.excel-controls select, #excelSheet, #excelSheetName, .excel-grid select {
+.excel-controls select, .excel-auto-options select, #excelSheet, #excelSheetName, .excel-grid select {
   font: inherit;
   color: #203b29;
   border: 1px solid #aeb8a6;
@@ -78,4 +88,7 @@
   .excel-workspace { grid-template-columns: minmax(0, 1fr); }
   .excel-pdf-scroll, .excel-grid { height: 36dvh; }
   .excel-heading, .excel-footer { align-items: start; flex-wrap: wrap; }
+}
+@media (max-width: 540px) {
+  .excel-auto-options { grid-template-columns: minmax(0, 1fr); }
 }

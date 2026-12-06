@@ -1,4 +1,4 @@
-const median = values => {
+export const median = values => {
   const sorted = values.slice().sort((a, b) => a - b);
   return sorted[Math.floor(sorted.length / 2)] ?? 0;
 };
@@ -54,7 +54,7 @@ export function removeGridFromOcr({ data, width, height }) {
   return new ImageData(clean, width, height);
 }
 
-export function detectGrid({ data, width, height }, region, tokens) {
+export function detectGrid({ data, width, height }, region, tokens, { verticalCoverage = .77 } = {}) {
   const left = Math.min(...tokens.map(token => token.x));
   const top = Math.min(...tokens.map(token => token.y));
   const right = Math.max(...tokens.map(token => token.x + token.width));
@@ -77,15 +77,15 @@ export function detectGrid({ data, width, height }, region, tokens) {
   }
   const rows = linesInProjection(horizontal, Math.max(20, (x2 - x1) * .84))
     .map(value => region.y + value / scaleY);
-  const columns = linesInProjection(vertical, Math.max(20, (y2 - y1) * .77))
+  const columns = linesInProjection(vertical, Math.max(20, (y2 - y1) * verticalCoverage))
     .map(value => region.x + value / scaleX);
   if (rows.length < 3 || columns.length < 3 || columns.length > 65 || rows.length > 401) return null;
   if (tokens.filter(token => token.x < columns[0] - 2 || token.x + token.width > columns.at(-1) + 2 ||
       token.y < rows[0] - 2 || token.y + token.height > rows.at(-1) + 2).length > tokens.length * .1) return null;
-  return { columns: columns.slice(1, -1), rows: rows.slice(1, -1) };
+  return { columns: columns.slice(1, -1), rows: rows.slice(1, -1), top: rows[0], bottom: rows.at(-1) };
 }
 
-function visualRows(tokens, height) {
+export function visualRows(tokens, height) {
   const rows = [];
   for (const token of tokens.slice().sort((a, b) => a.y + a.height / 2 - b.y - b.height / 2)) {
     const mid = token.y + token.height / 2;

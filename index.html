@@ -245,9 +245,37 @@
 
     <dialog id="excelDialog" class="dialog excel-dialog" aria-labelledby="excelTitle">
       <header class="excel-heading">
-        <div><h2 id="excelTitle">PDF a Excel</h2><p>Selecciona una tabla del PDF y revisa los datos antes de exportar.</p></div>
+        <div><h2 id="excelTitle">PDF a Excel</h2><p>Convierte las tablas del PDF en un archivo de Excel editable.</p></div>
         <form method="dialog"><button id="closeExcel" class="editor-outline">Volver al editor</button></form>
       </header>
+      <section class="excel-auto" aria-labelledby="excelAutoTitle">
+        <h3 id="excelAutoTitle">Conversión automática</h3>
+        <div class="excel-auto-options" id="excelAutoOptions">
+          <label>Páginas <select id="excelScope"></select></label>
+          <label>Organización del Excel
+            <select id="excelGrouping">
+              <option value="auto">Automática · unir tablas continuadas</option>
+              <option value="table">Una hoja por tabla</option>
+              <option value="page">Una hoja por página</option>
+              <option value="book">Una sola hoja</option>
+            </select>
+          </label>
+          <label>Método
+            <select id="excelAutoMethod">
+              <option value="auto">Automático · usar OCR si hace falta</option>
+              <option value="ocr">OCR en todas las páginas seleccionadas</option>
+              <option value="native">Solo texto seleccionable</option>
+            </select>
+          </label>
+          <label class="excel-include-text"><input type="checkbox" id="excelIncludeText" /> Incluir títulos, notas y otros textos fuera de tablas</label>
+        </div>
+        <div class="excel-controls">
+          <button type="button" id="excelConvert" class="editor-export">Convertir y descargar</button>
+          <button type="button" id="excelCancel" class="editor-outline" hidden>Cancelar conversión</button>
+        </div>
+      </section>
+      <details id="excelAdvanced" class="excel-advanced">
+        <summary>Seleccionar y editar una tabla manualmente</summary>
       <div class="excel-workspace">
         <section class="excel-source" aria-labelledby="excelSourceTitle">
           <h3 id="excelSourceTitle">Documento PDF</h3>
@@ -291,9 +319,12 @@
           <p id="excelReview" hidden>Revisa las celdas resaltadas. Puedes corregir su contenido o elegir el tipo de cada columna.</p>
         </section>
       </div>
+        <div class="excel-manual-actions">
+          <button type="button" id="excelDownload" class="editor-export" disabled>Descargar tablas seleccionadas (.xlsx)</button>
+        </div>
+      </details>
       <footer class="excel-footer">
         <p id="excelStatus" role="status" aria-live="polite"></p>
-        <button type="button" id="excelDownload" class="editor-export" disabled>Descargar Excel (.xlsx)</button>
       </footer>
     </dialog>
 

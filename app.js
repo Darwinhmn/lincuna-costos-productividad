@@ -1482,6 +1482,9 @@ ui.splitBatchButton.onclick = () => {
 
 const pdfExcel = configurePdfExcel(ui, {
   download, transform: pdfjsLib.Util.transform,
+  imageOps: [pdfjsLib.OPS.paintImageXObject, pdfjsLib.OPS.paintInlineImageXObject,
+    pdfjsLib.OPS.paintInlineImageXObjectGroup, pdfjsLib.OPS.paintImageXObjectRepeat],
+  sourceId: index => pages[index].source,
   source(index) {
     const model = pages[index];
     const source = originals[model.source];

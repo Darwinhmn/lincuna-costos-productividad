@@ -21,7 +21,7 @@ npx serve .
 
 > Las librerías se descargan desde CDN al abrir la página. Los PDF se procesan localmente en el navegador. La conversión a Word extrae texto y no pretende preservar el diseño visual original del PDF.
 
-Para convertir una tabla, abre un PDF y elige **Más opciones → PDF a Excel**. Selecciona la zona de la tabla en el PDF original, extrae los datos y revisa las celdas resaltadas. Cada tabla extraída queda en una hoja del mismo archivo de Excel.
+Abre **Más opciones → PDF a Excel** y pulsa **Convertir y descargar**. La aplicación detecta las tablas de las páginas seleccionadas, aplica OCR cuando hace falta y puede repartir el resultado por tabla o por página. El modo automático puede unir tablas que continúan con el mismo encabezado en el mismo PDF. Puedes incluir títulos y notas fuera de las tablas o abrir **Seleccionar y editar una tabla manualmente** para trabajar con una zona.
 
 ## Instalación en Windows
 
