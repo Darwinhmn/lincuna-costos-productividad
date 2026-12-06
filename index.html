@@ -78,18 +78,42 @@
             <div id="pageThumbnails"></div>
           </aside>
           <nav class="editor-tools" aria-label="Herramientas de edición">
-            <button class="active" data-editor-tool="select" title="Seleccionar" aria-label="Seleccionar">↖</button>
-            <button data-editor-tool="text" title="Añadir texto" aria-label="Añadir texto">T</button>
-            <button data-editor-tool="highlight" title="Resaltar" aria-label="Resaltar">▰</button>
-            <button data-editor-tool="underline" title="Subrayar" aria-label="Subrayar"><u>U</u></button>
-            <button data-editor-tool="strike" title="Tachar" aria-label="Tachar"><s>S</s></button>
-            <button data-editor-tool="comment" title="Añadir comentario" aria-label="Añadir comentario">▢</button>
-            <button data-editor-tool="signature" title="Añadir firma" aria-label="Añadir firma">✒</button>
-            <button data-editor-tool="draw" title="Dibujar" aria-label="Dibujar">✎</button>
+            <details class="quick-tool">
+              <summary title="Navegación" aria-label="Navegación"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11V5a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v6-2a1.5 1.5 0 0 1 3 0v5a8 8 0 0 1-15 4l-3-4.5a1.6 1.6 0 0 1 2.5-2l3.5 3"/></svg></summary>
+              <div class="quick-menu"><button data-editor-tool="pan">Mover la vista</button><button data-editor-tool="select">Seleccionar texto o anotación</button></div>
+            </details>
+            <details class="quick-tool">
+              <summary title="Comentarios" aria-label="Comentarios"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 4H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3l4 4v-4h7.5a1.5 1.5 0 0 0 1.5-1.5v-10A1.5 1.5 0 0 0 19.5 4Z"/><path d="M7 8h10M7 12h6"/></svg></summary>
+              <div class="quick-menu"><button data-editor-tool="comment">Añadir comentario</button><button id="showComments">Ver comentarios de la página</button></div>
+            </details>
+            <details class="quick-tool">
+              <summary title="Marcar texto" aria-label="Marcar texto"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 13 10-10 5 5-10 10H5v-5Zm7-7 5 5M5 18l-2 3h18"/></svg></summary>
+              <div class="quick-menu"><button data-editor-tool="highlight">Resaltar</button><button data-editor-tool="underline">Subrayar</button><button data-editor-tool="strike">Tachar</button></div>
+            </details>
+            <details class="quick-tool">
+              <summary title="Dibujar" aria-label="Dibujar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 17c3-7 6-11 9-11 5 0-5 10-1 10 3 0 7-8 10-8 4 0-1 8 2 9M2 21h20"/></svg></summary>
+              <div class="quick-menu"><button data-editor-tool="draw">Dibujar a mano alzada</button><button data-editor-tool="line">Línea</button><button data-editor-tool="arrow">Flecha</button><button data-editor-tool="rectangle">Rectángulo</button><button data-editor-tool="ellipse">Óvalo</button><button data-editor-tool="eraser">Borrar dibujo</button></div>
+            </details>
+            <details class="quick-tool">
+              <summary title="Rellenar" aria-label="Rellenar"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" stroke-dasharray="3 2"/><path d="m8 16 4-8 4 8m-6.5-3h5"/></svg></summary>
+              <div class="quick-menu"><button data-editor-tool="text">Añadir texto</button><button data-editor-tool="check">Marca de verificación</button><button data-editor-tool="cross">Cruz</button><button data-editor-tool="dot">Punto</button></div>
+            </details>
+            <details class="quick-tool">
+              <summary title="Firmar" aria-label="Firmar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 19 2-7 9-9 6 6-9 9-8 1Zm1-1 6-5m1-3 3 3m-2 8h8"/></svg></summary>
+              <div class="quick-menu"><button id="addSignature">Añadir firma</button><button id="addInitials">Añadir iniciales</button></div>
+            </details>
             <button id="ocrButton" data-editor-tool="ocr" title="Reconocer texto en una zona" aria-label="Reconocer texto en una zona">OCR</button>
           </nav>
           <div class="viewer-main">
             <p class="editor-hint" id="editorHint" aria-live="polite"></p>
+            <div class="mark-actions" id="selectionActions" hidden aria-label="Acciones para el texto seleccionado">
+              <button data-selection-action="highlight">Resaltar selección</button><button data-selection-action="underline">Subrayar</button><button data-selection-action="strike">Tachar</button><button data-selection-action="comment">Comentar</button>
+            </div>
+            <div class="mark-actions" id="markActions" hidden aria-label="Acciones para la anotación">
+              <button id="editMark">Editar</button><button id="smallerMark" aria-label="Reducir tamaño">A−</button><button id="largerMark" aria-label="Aumentar tamaño">A+</button><button id="deleteMark">Eliminar</button>
+              <span id="markText"></span>
+            </div>
+            <div class="mark-actions" id="commentsPanel" hidden aria-label="Comentarios de la página"></div>
             <form class="ocr-panel" id="ocrPanel" hidden>
               <label id="editFieldLabel" for="ocrText">Texto</label>
               <div class="correction-style" id="correctionStyle" hidden>
@@ -127,6 +151,25 @@
         <button class="suggestion-card" id="suggestionButton"><span class="assurance-icon">✦</span><span><strong>Sugerencias</strong><small>Propón posibles mejoras para la plataforma.</small></span></button>
       </section>
     </main>
+
+    <dialog id="signatureDialog" class="dialog signature-dialog">
+      <h2 id="signatureTitle">Añadir firma</h2>
+      <form id="signatureForm">
+        <div class="signature-modes" role="group" aria-label="Tipo de firma">
+          <button type="button" data-sign-mode="type">Escribir</button>
+          <button type="button" data-sign-mode="draw">Dibujar</button>
+          <button type="button" data-sign-mode="image">Usar imagen</button>
+        </div>
+        <label id="signatureTextField">Texto de la firma <input id="signatureText" type="text" maxlength="80" /></label>
+        <div id="signatureDrawField" hidden>
+          <canvas id="signaturePad" width="864" height="280" aria-label="Área para dibujar la firma"></canvas>
+          <button id="clearSignature" type="button">Limpiar dibujo</button>
+        </div>
+        <label id="signatureImageField" hidden>Imagen PNG o JPEG <input id="signatureImage" type="file" accept="image/png,image/jpeg" /></label>
+        <p id="signatureStatus" aria-live="polite"></p>
+        <div class="signature-modes"><button id="cancelSignature" type="button">Cancelar</button><button id="applySignature" type="submit">Preparar firma</button></div>
+      </form>
+    </dialog>
 
     <dialog id="pageDialog" class="dialog">
       <form method="dialog"><button class="close" aria-label="Cerrar">×</button></form>

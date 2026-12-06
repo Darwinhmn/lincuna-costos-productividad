@@ -1,4 +1,5 @@
 import * as pdfjsLib from "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs";
+import { configureSignature, isLatinText } from "./signature.js";
 
 const pdfJsBase = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/";
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfJsBase + "pdf.worker.min.mjs";
@@ -7,18 +8,31 @@ const { PDFDocument, StandardFonts, PDFName, PDFHexString, degrees, rgb,
   setFontAndSize, setCharacterSqueeze, setTextMatrix, showText } = window.PDFLib;
 const ui = Object.fromEntries([...document.querySelectorAll("[id]")].map(element => [element.id, element]));
 const toolButtons = [...document.querySelectorAll("[data-editor-tool]")];
+const quickTools = [...document.querySelectorAll(".quick-tool")];
 const markTools = ["highlight", "underline", "strike"];
+const shapeTools = ["draw", "line", "arrow", "rectangle", "ellipse"];
+const formMarks = ["check", "cross", "dot"];
 const hints = {
-  select: "Selecciona una miniatura o usa los controles de página.",
+  select: "Selecciona texto para marcarlo o haz clic en una anotación para ajustarla.",
+  pan: "Arrastra la página para mover la vista.",
   revise: "Haz clic en un texto del PDF para corregirlo. Si es un escaneo, selecciona OCR y delimita la zona.",
   text: "Haz clic donde quieres añadir texto.",
   comment: "Haz clic donde quieres colocar la nota.",
   signature: "Haz clic donde quieres colocar una firma escrita.",
   draw: "Arrastra sobre la página para dibujar.",
+  line: "Arrastra para trazar una línea.",
+  arrow: "Arrastra desde el origen hasta la punta de la flecha.",
+  rectangle: "Arrastra para dibujar un rectángulo.",
+  ellipse: "Arrastra para dibujar un óvalo.",
+  eraser: "Haz clic en un dibujo para borrarlo.",
+  check: "Haz clic para colocar una marca de verificación.",
+  cross: "Haz clic para colocar una cruz.",
+  dot: "Haz clic para colocar un punto.",
   highlight: "Arrastra sobre la zona que quieras resaltar.",
   underline: "Arrastra desde la parte superior hasta el final del texto a subrayar.",
   strike: "Arrastra sobre el texto que quieras tachar.",
-  ocr: "Arrastra un rectángulo alrededor del texto que quieres reconocer."
+  ocr: "Arrastra un rectángulo alrededor del texto que quieres reconocer.",
+  "place-signature": "Haz clic en la página para colocar la firma o las iniciales."
 };
 const MAX_PIXELS = 16_000_000;
 const correctionFaces = {
@@ -35,7 +49,7 @@ const undo = [];
 const redo = [];
 let pages = [];
 let selectedId;
-let tool = "select";
+let tool = "pan";
 let manualZoom = null;
 let fitScale = 1;
 let busy = false;
@@ -45,6 +59,12 @@ let renderTask = null;
 let renderId = 0;
 let thumbObserver;
 let resizeFrame;
+let lastViewportWidth = 0;
+let lastDensity = 0;
+let selectedMark = null;
+let selectedText = null;
+let signatureToPlace = null;
+let textLayerTask = null;
 
 function svg(name, attrs) {
   const element = document.createElementNS("http://www.w3.org/2000/svg", name);
@@ -69,12 +89,20 @@ function activeIndex() {
 function setTool(next) {
   tool = next;
   closeEdit();
+  setSelectedMark(null);
+  clearSelectedText();
+  ui.commentsPanel.hidden = true;
+  if (next !== "place-signature") signatureToPlace = null;
   ui.pdfPages.dataset.tool = tool;
   ui.editPdfButton.setAttribute("aria-pressed", String(tool === "revise"));
   for (const button of toolButtons) {
     const active = button.dataset.editorTool === tool;
     button.classList.toggle("active", active);
     button.setAttribute("aria-pressed", String(active));
+  }
+  for (const group of quickTools) {
+    group.classList.toggle("active", Boolean(group.querySelector("button.active")) ||
+      (next === "place-signature" && group.contains(ui.addSignature)));
   }
   setHint();
 }
@@ -123,6 +151,9 @@ function selectPage(id) {
   selectedId = id;
   ui.pdfStage.scrollTo(0, 0);
   closeEdit();
+  clearSelectedText();
+  setSelectedMark(null);
+  ui.commentsPanel.hidden = true;
   setHint();
   updateControls();
   ui.pageThumbnails.querySelector(`[data-page-id="${id}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -157,6 +188,9 @@ function removePage() {
 
 function refreshPages() {
   closeEdit();
+  clearSelectedText();
+  setSelectedMark(null);
+  ui.commentsPanel.hidden = true;
   setHint();
   renderThumbnails();
   updateControls();
@@ -183,9 +217,12 @@ async function renderPage() {
   if (!model || ui.pdfEditor.hidden) return;
   const generation = ++renderId;
   renderTask?.cancel();
+  textLayerTask?.cancel();
   const pdfPage = originals[model.source].pages[model.index];
   const base = viewportFor(model);
-  fitScale = Math.min(1.8, Math.max(0.1, (ui.pdfStage.clientWidth - 32) / base.width));
+  lastViewportWidth = ui.pdfStage.clientWidth;
+  lastDensity = window.devicePixelRatio || 1;
+  fitScale = Math.min(1.8, Math.max(0.1, (lastViewportWidth - 32) / base.width));
   const viewport = base.clone({ scale: manualZoom ?? fitScale });
   updateControls();
 
@@ -200,15 +237,24 @@ async function renderPage() {
   page.style.width = `${viewport.width}px`;
   page.style.height = `${viewport.height}px`;
   const canvas = document.createElement("canvas");
+  const textLayer = document.createElement("div");
+  textLayer.className = "pdf-text-layer";
+  textLayer.style.setProperty("--scale-factor", viewport.scale);
   const overlay = svg("svg", { class: "annotation-layer", viewBox: `0 0 ${base.width} ${base.height}`, "aria-label": "Anotaciones de la página" });
-  page.append(canvas, overlay);
+  page.append(canvas, textLayer, overlay);
   try {
     renderTask = startRender(pdfPage, canvas, viewport);
     await renderTask.promise;
     if (generation !== renderId) return;
     renderOverlay(overlay, model, base);
     attachOverlay(overlay, model, base);
+    clearSelectedText();
     ui.pdfPages.replaceChildren(page);
+    const layerTask = new pdfjsLib.TextLayer({ textContentSource: pdfPage.streamTextContent(), container: textLayer, viewport });
+    textLayerTask = layerTask;
+    layerTask.render().catch(error => {
+      if (generation === renderId && error.name !== "AbortException") console.error(error);
+    });
   } catch (error) {
     if (generation === renderId && error.name !== "RenderingCancelledException") {
       console.error(error);
@@ -276,6 +322,8 @@ function clearBatch() {
   renderId++;
   renderTask?.cancel();
   renderTask = null;
+  textLayerTask?.cancel();
+  textLayerTask = null;
   thumbObserver?.disconnect();
   for (const source of originals.splice(0)) source.pdf.destroy().catch(console.error);
   pages = [];
@@ -286,7 +334,7 @@ function clearBatch() {
   ui.pageThumbnails.replaceChildren();
   ui.pdfEditor.hidden = true;
   ui.pdfInput.value = "";
-  setTool("select");
+  setTool("pan");
 }
 
 async function loadFiles(selection) {
@@ -365,11 +413,44 @@ function editTransform(from, to) {
   return `matrix(${xx - tx} ${xy - ty} ${yx - tx} ${yy - ty} ${tx} ${ty})`;
 }
 
+function drawingPaths(edit) {
+  const { type, x, y, width, height, start, end } = edit;
+  const point = (x, y) => ({ x, y });
+  if (type === "draw") return [edit.points];
+  if (type === "line") return [[start, end]];
+  if (type === "arrow") {
+    const angle = Math.atan2(end.y - start.y, end.x - start.x);
+    const length = Math.min(12, Math.hypot(end.x - start.x, end.y - start.y) / 2);
+    return [[start, end], [-0.5, 0, 0.5].map(offset => offset === 0 ? end
+      : point(end.x - length * Math.cos(angle + offset), end.y - length * Math.sin(angle + offset)))];
+  }
+  if (type === "rectangle") {
+    const right = x + width;
+    const bottom = y + height;
+    return [[point(x, y), point(right, y), point(right, bottom), point(x, bottom), point(x, y)]];
+  }
+  if (type === "ellipse") {
+    return [Array.from({ length: 49 }, (_, index) => {
+      const angle = index * Math.PI / 24;
+      return point(x + width * (1 + Math.cos(angle)) / 2, y + height * (1 + Math.sin(angle)) / 2);
+    })];
+  }
+  if (type === "check") return [[point(x, y + 8), point(x + 5, y + 13), point(x + 15, y + 1)]];
+  if (type === "cross") return [[point(x, y), point(x + 12, y + 12)], [point(x + 12, y), point(x, y + 12)]];
+  return [];
+}
+
 function overlayShape(group, edit) {
   const { x, y, width, height } = edit;
-  if (edit.type === "draw") {
-    group.append(svg("polyline", { points: edit.points.map(point => `${point.x},${point.y}`).join(" "),
-      fill: "none", stroke: "#755331", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round" }));
+  if (shapeTools.includes(edit.type) || edit.type === "check" || edit.type === "cross") {
+    for (const path of drawingPaths(edit)) {
+      group.append(svg("polyline", { points: path.map(point => `${point.x},${point.y}`).join(" "),
+        fill: "none", stroke: "#755331", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round" }));
+    }
+  } else if (edit.type === "dot") {
+    group.append(svg("circle", { cx: x + 4, cy: y + 4, r: 3, fill: "#755331" }));
+  } else if (edit.type === "signature-image") {
+    group.append(svg("image", { x, y, width, height, href: edit.image }));
   } else if (edit.type === "highlight" || edit.type === "revision") {
     group.append(svg("rect", { x, y, width, height, fill: edit.type === "revision" ? "#fff" : "#ffdc26",
       opacity: edit.type === "revision" ? 1 : 0.42 }));
@@ -377,11 +458,11 @@ function overlayShape(group, edit) {
     const lineY = y + height * (edit.type === "underline" ? 1 : 0.55);
     group.append(svg("line", { x1: x, x2: x + width, y1: lineY, y2: lineY, stroke: "#8d3027", "stroke-width": 1.5 }));
   } else if (edit.type === "comment") {
-    const marker = svg("rect", { x, y, width: 18, height: 18, rx: 3, fill: "#eac25e", stroke: "#684b28" });
+    const marker = svg("rect", { x, y, width: 18, height: 15, rx: 4, fill: "#eac25e", stroke: "#684b28" });
     const tooltip = svg("title", {});
     tooltip.textContent = edit.text;
     marker.append(tooltip);
-    group.append(marker);
+    group.append(marker, svg("path", { d: `M${x + 5} ${y + 15}v4l4-4m-5-9h10m-10 4h6`, fill: "none", stroke: "#684b28" }));
   }
   if (["text", "signature", "revision"].includes(edit.type)) {
     const face = edit.face ?? defaultCorrectionFace;
@@ -418,8 +499,9 @@ function findCorrectionFace(pdfPage, item, style) {
 }
 
 function renderOverlay(layer, model, viewport) {
-  const groups = model.edits.map(edit => {
-    const group = svg("g", { transform: editTransform(viewportFor(model, edit.rotation), viewport) });
+  const groups = model.edits.map((edit, index) => {
+    const group = svg("g", { transform: editTransform(viewportFor(model, edit.rotation), viewport),
+      "data-mark": index, class: edit === selectedMark ? "selectable-mark selected-mark" : "selectable-mark" });
     overlayShape(group, edit);
     return group;
   });
@@ -427,19 +509,81 @@ function renderOverlay(layer, model, viewport) {
 }
 
 function addEdit(model, edit) {
+  appendEdits(model, [edit]);
+}
+
+function appendEdits(model, edits) {
   remember();
-  model.edits.push(edit);
+  model.edits.push(...edits);
   const layer = ui.pdfPages.querySelector(".annotation-layer");
   if (layer) renderOverlay(layer, model, viewportFor(model));
   updateControls();
 }
 
+function activeOverlay() {
+  return ui.pdfPages.querySelector(".annotation-layer");
+}
+
+function setSelectedMark(edit) {
+  selectedMark = edit;
+  ui.markActions.hidden = !edit;
+  if (edit) {
+    const isText = ["comment", "text", "signature", "revision"].includes(edit.type);
+    const canResize = ["text", "signature", "signature-image"].includes(edit.type);
+    ui.editMark.hidden = !isText;
+    ui.smallerMark.hidden = ui.largerMark.hidden = !canResize;
+    ui.markText.textContent = edit.type === "comment" ? edit.text : "Arrastra la anotación para moverla.";
+  }
+  const model = pages[activeIndex()];
+  const overlay = activeOverlay();
+  if (model && overlay) {
+    const index = model.edits.indexOf(edit);
+    for (const group of overlay.querySelectorAll("[data-mark]")) {
+      group.classList.toggle("selected-mark", Number(group.dataset.mark) === index);
+    }
+  }
+}
+
+function changeMark(edit, model, change) {
+  remember();
+  const index = model.edits.indexOf(edit);
+  if (change) model.edits[index] = { ...edit, ...change };
+  else model.edits.splice(index, 1);
+  const layer = activeOverlay();
+  if (layer) renderOverlay(layer, model, viewportFor(model));
+  setSelectedMark(change && tool === "select" ? model.edits[index] : null);
+  updateControls();
+}
+
+function clearSelectedText() {
+  selectedText = null;
+  ui.selectionActions.hidden = true;
+}
+
+function captureSelectedText() {
+  const selection = window.getSelection();
+  const layer = ui.pdfPages.querySelector(".pdf-text-layer");
+  if (tool !== "select" || selection?.isCollapsed || !selection?.rangeCount || !layer?.contains(selection.anchorNode) ||
+      !layer.contains(selection.focusNode)) return;
+  const model = pages[activeIndex()];
+  const overlay = activeOverlay();
+  if (!model || !overlay) return;
+  const bounds = overlay.getBoundingClientRect();
+  const viewport = viewportFor(model);
+  const scale = viewport.width / bounds.width;
+  const boxes = [...selection.getRangeAt(0).getClientRects()].filter(rect => rect.width > 1 && rect.height > 1)
+    .map(rect => ({ x: (rect.left - bounds.left) * scale, y: (rect.top - bounds.top) * scale, width: rect.width * scale, height: rect.height * scale }));
+  if (!boxes.length) return;
+  selectedText = { model, rotation: viewport.rotation, boxes };
+  ui.selectionActions.hidden = false;
+}
+
 function showEdit(model, edit, label, text = "") {
-  pendingEdit = { model, edit };
+  pendingEdit = { model, edit, original: model.edits.includes(edit) ? edit : null };
   ui.editFieldLabel.textContent = label;
   ui.ocrText.value = text;
   ui.ocrText.rows = edit.type === "comment" ? 3 : 1;
-  ui.correctionStyle.hidden = edit.type !== "revision";
+  ui.correctionStyle.hidden = !["revision", "text"].includes(edit.type);
   const face = edit.face ?? defaultCorrectionFace;
   ui.correctionFamily.value = face.family;
   ui.correctionBold.checked = face.bold;
@@ -527,7 +671,23 @@ async function recognizeZone(model, viewport, box) {
 function attachOverlay(layer, model, viewport) {
   let gesture;
   layer.addEventListener("pointerdown", event => {
-    if (busy || event.button !== 0 || ![...markTools, "draw", "ocr"].includes(tool)) return;
+    if (busy || gesture || event.button !== 0) return;
+    const group = event.target.closest("[data-mark]");
+    const edit = group && model.edits[Number(group.dataset.mark)];
+    if (tool === "eraser" && edit && shapeTools.includes(edit.type)) {
+      changeMark(edit, model, null);
+      return;
+    }
+    if (tool === "pan" || (tool === "select" && edit)) {
+      event.preventDefault();
+      layer.setPointerCapture(event.pointerId);
+      if (edit && tool === "select") setSelectedMark(edit);
+      gesture = { type: tool, pointer: event.pointerId, clientX: event.clientX, clientY: event.clientY,
+        left: ui.pdfStage.scrollLeft, top: ui.pdfStage.scrollTop, group, edit,
+        transform: group?.getAttribute("transform") };
+      return;
+    }
+    if (![...markTools, ...shapeTools, "ocr"].includes(tool)) return;
     const start = pointIn(event, layer, viewport);
     const preview = svg("g", { class: "annotation-preview" });
     layer.append(preview);
@@ -536,6 +696,18 @@ function attachOverlay(layer, model, viewport) {
   });
   layer.addEventListener("pointermove", event => {
     if (gesture?.pointer !== event.pointerId) return;
+    if (gesture.type === "pan") {
+      ui.pdfStage.scrollLeft = gesture.left + gesture.clientX - event.clientX;
+      ui.pdfStage.scrollTop = gesture.top + gesture.clientY - event.clientY;
+      return;
+    }
+    if (gesture.type === "select") {
+      const scale = viewport.width / layer.getBoundingClientRect().width;
+      gesture.dx = (event.clientX - gesture.clientX) * scale;
+      gesture.dy = (event.clientY - gesture.clientY) * scale;
+      gesture.group.setAttribute("transform", `translate(${gesture.dx} ${gesture.dy}) ${gesture.transform}`);
+      return;
+    }
     const point = pointIn(event, layer, viewport);
     const box = between(gesture.start, point);
     gesture.preview.replaceChildren();
@@ -544,25 +716,35 @@ function attachOverlay(layer, model, viewport) {
     } else if (gesture.type === "draw") {
       gesture.points.push(point);
       overlayShape(gesture.preview, { type: "draw", points: gesture.points });
-    } else overlayShape(gesture.preview, { type: gesture.type, ...box });
+    } else overlayShape(gesture.preview, { type: gesture.type, ...box, start: gesture.start, end: point });
   });
   layer.addEventListener("pointerup", event => {
     if (gesture?.pointer !== event.pointerId) return;
-    const { start, type, points, preview } = gesture;
+    const { start, type, points, preview, edit, group, transform, dx, dy } = gesture;
     gesture = null;
-    preview.remove();
+    preview?.remove();
+    if (type === "pan") return;
+    if (type === "select") {
+      group.setAttribute("transform", transform);
+      if (tool === "select" && Math.hypot(dx ?? 0, dy ?? 0) > 1) {
+        moveMark(edit, model, viewport, dx, dy);
+      }
+      return;
+    }
     if (busy || tool !== type) return;
-    const box = between(start, pointIn(event, layer, viewport));
+    const end = pointIn(event, layer, viewport);
+    const box = between(start, end);
     if (type === "draw" && points.length > 1) {
       addEdit(model, { type, points, rotation: viewport.rotation });
     } else if (type === "ocr" && box.width > 4 && box.height > 4) {
       recognizeZone(model, viewport, box);
-    } else if (markTools.includes(type) && box.width > 2 && box.height > 2) {
-      addEdit(model, { type, ...box, rotation: viewport.rotation });
+    } else if (["line", "arrow"].includes(type) ? Math.hypot(box.width, box.height) > 2 : box.width > 2 && box.height > 2) {
+      addEdit(model, { type, ...box, start, end, rotation: viewport.rotation });
     }
   });
   layer.addEventListener("pointercancel", () => {
-    gesture?.preview.remove();
+    gesture?.preview?.remove();
+    if (gesture?.type === "select") gesture.group.setAttribute("transform", gesture.transform);
     gesture = null;
   });
   layer.addEventListener("click", event => {
@@ -572,12 +754,52 @@ function attachOverlay(layer, model, viewport) {
       console.error(error);
       setHint("No se pudo leer el texto. Puedes probar con OCR.");
     });
-    const labels = { text: "Texto para añadir", comment: "Comentario", signature: "Nombre para la firma escrita" };
-    if (labels[tool]) showEdit(model, { ...point, type: tool, rotation: viewport.rotation, size: tool === "signature" ? 19 : 13 }, labels[tool]);
+    if (tool === "place-signature" && signatureToPlace) {
+      const stamp = signatureToPlace;
+      const width = Math.min(stamp.kind === "initials" ? 64 : 144, 54 * stamp.ratio, viewport.width);
+      const size = stamp.type === "signature-image" ? { width, height: width / stamp.ratio } : {};
+      const position = boundedPosition(point, viewport, stamp.type === "signature-image" ? size : { width: 32, height: stamp.size * 1.25 });
+      const edit = { ...stamp, ...position, ...size, rotation: viewport.rotation };
+      addEdit(model, edit);
+      setTool("select");
+      setSelectedMark(edit);
+    }
+    if (formMarks.includes(tool)) addEdit(model, { ...boundedPosition(point, viewport, { width: 16, height: 15 }), type: tool, rotation: viewport.rotation });
+    const labels = { text: "Texto para añadir", comment: "Comentario" };
+    if (labels[tool]) {
+      const maxSize = tool === "text" ? { width: 25, height: 17 } : { width: 19, height: 20 };
+      showEdit(model, { ...boundedPosition(point, viewport, maxSize), type: tool, rotation: viewport.rotation, size: 13 }, labels[tool]);
+    }
   });
 }
 
-function drawEdit(output, page, model, edit, fonts) {
+function boundedPosition(point, viewport, size) {
+  return { x: Math.max(0, Math.min(point.x, viewport.width - size.width)),
+    y: Math.max(0, Math.min(point.y, viewport.height - size.height)) };
+}
+
+function moveMark(edit, model, viewport, dx, dy) {
+  const original = viewportFor(model, edit.rotation);
+  const [px, py] = original.convertToViewportPoint(...viewport.convertToPdfPoint(dx, dy));
+  const [ox, oy] = original.convertToViewportPoint(...viewport.convertToPdfPoint(0, 0));
+  const offset = { x: px - ox, y: py - oy };
+  const points = drawingPaths(edit).flat();
+  const xs = points.map(point => point.x);
+  const ys = points.map(point => point.y);
+  const x = points.length ? Math.min(...xs) : edit.x;
+  const y = points.length ? Math.min(...ys) : edit.y;
+  const size = points.length ? { width: Math.max(...xs) - x, height: Math.max(...ys) - y }
+    : { width: edit.width ?? 18, height: edit.height ?? Math.max(18, (edit.size ?? 0) * 1.25) };
+  const position = boundedPosition({ x: x + offset.x, y: y + offset.y }, original, size);
+  const shift = point => ({ x: point.x + position.x - x, y: point.y + position.y - y });
+  const changes = edit.type === "draw" ? { points: edit.points.map(shift) } : shift(edit);
+  if (edit.start) changes.start = shift(edit.start);
+  if (edit.end) changes.end = shift(edit.end);
+  if (edit.baseline !== undefined) changes.baseline = edit.baseline + position.y - y;
+  changeMark(edit, model, changes);
+}
+
+async function drawEdit(output, page, model, edit, fonts) {
   const viewport = viewportFor(model, edit.rotation);
   const point = (x, y) => outputPoint(viewport, x, y);
   const { x, y, width, height, type } = edit;
@@ -591,13 +813,18 @@ function drawEdit(output, page, model, edit, fonts) {
     const lineY = y + height * (type === "underline" ? 1 : 0.55);
     page.drawLine({ start: point(x, lineY), end: point(x + width, lineY), thickness: 1.5 * factor, color: rgb(0.55, 0.19, 0.15) });
   }
-  if (type === "draw") {
-    for (let index = 1; index < edit.points.length; index++) {
-      const from = edit.points[index - 1];
-      const to = edit.points[index];
+  for (const path of drawingPaths(edit)) {
+    for (let index = 1; index < path.length; index++) {
+      const from = path[index - 1];
+      const to = path[index];
       if (from.x === to.x && from.y === to.y) continue;
       page.drawLine({ start: point(from.x, from.y), end: point(to.x, to.y), thickness: 2 * factor, color: rgb(0.46, 0.32, 0.19) });
     }
+  }
+  if (type === "dot") page.drawCircle({ ...point(x + 4, y + 4), size: 3 * factor, color: rgb(0.46, 0.32, 0.19) });
+  if (type === "signature-image") {
+    const image = await output.embedPng(edit.image);
+    page.drawImage(image, { ...point(x, y + height), width: width * factor, height: height * factor, rotate: rotation });
   }
   if (type === "comment") {
     const first = point(x, y);
@@ -626,7 +853,8 @@ function drawEdit(output, page, model, edit, fonts) {
       endText(), popGraphicsState());
   }
   if (["text", "signature"].includes(type)) {
-    const font = type === "signature" ? fonts.italic : fonts.normal;
+    const face = edit.face ?? defaultCorrectionFace;
+    const font = type === "signature" ? fonts.italic : fonts[correctionFaces[face.family].pdf[Number(face.bold) + 2 * Number(face.italic)]];
     const size = edit.size * factor;
     const textOptions = { ...point(x, y + edit.size), rotate: rotation, font, size,
       color: rgb(0.19, 0.37, 0.24) };
@@ -648,7 +876,7 @@ async function exportPdf(models = pages, name = "lincuna-lote-editado.pdf") {
     const fonts = { normal: await output.embedFont(StandardFonts.Helvetica), italic: await output.embedFont(StandardFonts.HelveticaOblique) };
     for (const model of models) {
       for (const edit of model.edits) {
-        if (edit.type !== "revision") continue;
+        if (!["revision", "text"].includes(edit.type)) continue;
         const face = edit.face ?? defaultCorrectionFace;
         const name = correctionFaces[face.family].pdf[Number(face.bold) + 2 * Number(face.italic)];
         fonts[name] ??= await output.embedFont(name);
@@ -664,7 +892,7 @@ async function exportPdf(models = pages, name = "lincuna-lote-editado.pdf") {
     for (const model of models) {
       const page = output.addPage(copied.get(model.id));
       page.setRotation(degrees(model.rotation));
-      for (const edit of model.edits) drawEdit(output, page, model, edit, fonts);
+      for (const edit of model.edits) await drawEdit(output, page, model, edit, fonts);
     }
     download(await output.save(), name);
     clearBatch();
@@ -690,7 +918,98 @@ for (const type of ["dragenter", "dragover", "dragleave", "drop"]) {
   });
 }
 for (const button of toolButtons) button.addEventListener("click", () => setTool(button.dataset.editorTool));
-ui.editPdfButton.onclick = () => setTool(tool === "revise" ? "select" : "revise");
+for (const group of quickTools) {
+  group.querySelector("summary").addEventListener("click", () => {
+    for (const other of quickTools) if (other !== group) other.open = false;
+  });
+  group.querySelector(".quick-menu").addEventListener("click", event => {
+    if (event.target.closest("button")) group.open = false;
+  });
+}
+document.addEventListener("pointerdown", event => {
+  for (const group of quickTools) if (!group.contains(event.target)) group.open = false;
+  if (event.target.closest?.(".pdf-text-layer")) {
+    setSelectedMark(null);
+    clearSelectedText();
+    ui.commentsPanel.hidden = true;
+  }
+});
+document.addEventListener("keydown", event => {
+  const openMenu = quickTools.find(group => group.open);
+  if (event.key !== "Escape" || !openMenu || ui.signatureDialog.open) return;
+  openMenu.open = false;
+  openMenu.querySelector("summary").focus();
+});
+configureSignature(ui, edit => {
+  setTool("place-signature");
+  signatureToPlace = edit;
+});
+document.addEventListener("selectionchange", captureSelectedText);
+for (const button of ui.selectionActions.querySelectorAll("[data-selection-action]")) {
+  button.addEventListener("pointerdown", event => event.preventDefault());
+  button.addEventListener("click", () => {
+    if (busy || !selectedText) return;
+    const { model, rotation, boxes } = selectedText;
+    const type = button.dataset.selectionAction;
+    clearSelectedText();
+    window.getSelection()?.removeAllRanges();
+    if (type === "comment") {
+      const box = boxes[0];
+      const position = boundedPosition({ x: box.x + box.width + 3, y: box.y }, viewportFor(model), { width: 19, height: 20 });
+      showEdit(model, { ...position, type, rotation }, "Comentario sobre la selección");
+    } else {
+      appendEdits(model, boxes.map(box => ({ ...box, type, rotation })));
+      setHint("Marca aplicada al texto seleccionado.");
+    }
+  });
+}
+
+ui.showComments.onclick = async () => {
+  const model = pages[activeIndex()];
+  if (!model || busy) return;
+  setTool("select");
+  const list = ui.commentsPanel;
+  const annotations = await originals[model.source].pages[model.index].getAnnotations().catch(() => []);
+  if (pages[activeIndex()] !== model || tool !== "select") return;
+  list.replaceChildren();
+  for (const edit of model.edits.filter(edit => edit.type === "comment")) {
+    const button = Object.assign(document.createElement("button"), { type: "button", textContent: edit.text });
+    button.onclick = () => { setSelectedMark(edit); list.hidden = true; };
+    list.append(button);
+  }
+  for (const annotation of annotations) {
+    if (annotation.subtype !== "Text" || !annotation.contentsObj?.str) continue;
+    list.append(Object.assign(document.createElement("span"), { textContent: annotation.contentsObj.str }));
+  }
+  if (!list.childElementCount) list.textContent = "Esta página todavía no tiene comentarios.";
+  list.hidden = false;
+};
+
+ui.editMark.onclick = () => {
+  if (busy || !selectedMark) return;
+  showEdit(pages[activeIndex()], selectedMark, "Editar anotación", selectedMark.text);
+};
+ui.deleteMark.onclick = () => {
+  if (busy || !selectedMark) return;
+  closeEdit();
+  changeMark(selectedMark, pages[activeIndex()], null);
+};
+function resizeMark(scale) {
+  if (busy || !selectedMark) return;
+  const model = pages[activeIndex()];
+  const viewport = viewportFor(model, selectedMark.rotation);
+  if (selectedMark.type === "signature-image") {
+    const { width, height, x, y } = selectedMark;
+    const fit = Math.min(scale, (viewport.width - x) / width, (viewport.height - y) / height);
+    if (width * fit >= 5 && height * fit >= 3) changeMark(selectedMark, model, { width: width * fit, height: height * fit });
+  } else {
+    const size = Math.min(72, viewport.height - selectedMark.y, Math.max(6, selectedMark.size * scale));
+    changeMark(selectedMark, model, { size });
+  }
+}
+ui.smallerMark.onclick = () => resizeMark(0.85);
+ui.largerMark.onclick = () => resizeMark(1 / 0.85);
+ui.editPdfButton.onclick = () => setTool(tool === "revise" ? "pan" : "revise");
 ui.prevPage.onclick = () => selectPage(pages[activeIndex() - 1]?.id);
 ui.nextPage.onclick = () => selectPage(pages[activeIndex() + 1]?.id);
 ui.zoomOut.onclick = () => changeZoom(1 / 1.25);
@@ -709,28 +1028,36 @@ ui.correctionStyle.addEventListener("change", updateCorrectionPreview);
 ui.ocrPanel.addEventListener("submit", event => {
   event.preventDefault();
   if (busy || !pendingEdit || pages[activeIndex()] !== pendingEdit.model) return;
-  const { model, edit } = pendingEdit;
+  const { model, edit, original } = pendingEdit;
   const inputText = ui.ocrText.value.trim();
   const text = edit.type === "comment" ? inputText : inputText.replace(/\s+/g, " ");
   if (!text) return;
   if (edit.type !== "comment") {
-    const supported = [...text].every(character => /[\u0020-\u007E\u00A0-\u00FF€–—‘’“”•…]/u.test(character));
-    if (!supported) {
+    if (!isLatinText(text)) {
       setHint("Usa caracteres latinos para el texto sobre la página. Las notas admiten otros alfabetos.");
       return;
     }
   }
-  if (edit.type === "revision") edit.face = readCorrectionFace();
-  addEdit(model, { ...edit, text });
+  const face = ["revision", "text"].includes(edit.type) ? readCorrectionFace() : edit.face;
+  const updated = { ...edit, text, face };
+  if (original) changeMark(original, model, updated);
+  else addEdit(model, updated);
   closeEdit();
   setHint(edit.type === "revision" ? "Corrección visual aplicada. El texto original sigue en el archivo." : "Cambio aplicado.");
 });
 
 function scheduleRender() {
   cancelAnimationFrame(resizeFrame);
-  resizeFrame = requestAnimationFrame(renderPage);
+  resizeFrame = requestAnimationFrame(() => {
+    if (lastDensity !== (window.devicePixelRatio || 1) || lastViewportWidth !== ui.pdfStage.clientWidth) renderPage();
+  });
 }
-new ResizeObserver(scheduleRender).observe(ui.pdfStage);
+let stageWidth;
+new ResizeObserver(() => {
+  if (stageWidth === ui.pdfStage.clientWidth) return;
+  stageWidth = ui.pdfStage.clientWidth;
+  scheduleRender();
+}).observe(ui.pdfStage);
 window.addEventListener("resize", scheduleRender);
 
 async function runCard(action) {

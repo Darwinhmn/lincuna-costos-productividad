@@ -98,13 +98,13 @@
   flex-direction: column;
   gap: 6px;
   align-items: center;
-  overflow: auto;
+  overflow: visible;
   padding: 10px 4px;
   border-right: 1px solid #d8cec0;
   background: #fffdf9;
 }
 
-.editor-tools button {
+.editor-tools > button, .quick-tool summary {
   flex: 0 0 auto;
   width: 42px;
   height: 38px;
@@ -115,13 +115,51 @@
   font-weight: 700;
 }
 
-.editor-tools button:hover, .editor-tools button.active {
+.editor-tools > button:hover, .editor-tools > button.active, .quick-tool summary:hover,
+.quick-tool.active summary, .quick-tool[open] summary {
   border-color: #90a78a;
   background: #e3ede3;
 }
 
+.quick-tool { position: relative; }
+.quick-tool summary {
+  position: relative;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  list-style: none;
+}
+.quick-tool summary::-webkit-details-marker { display: none; }
+.quick-tool summary::after {
+  content: "";
+  position: absolute;
+  right: 3px;
+  bottom: 4px;
+  border: 3px solid transparent;
+  border-right-color: currentColor;
+  border-bottom-color: currentColor;
+}
+.quick-tool summary svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.quick-menu {
+  position: absolute;
+  left: calc(100% + 5px);
+  top: 0;
+  z-index: 5;
+  min-width: 190px;
+  padding: 4px;
+  border: 1px solid #b7bcac;
+  border-radius: 6px;
+  background: #fffdf9;
+  box-shadow: 0 5px 14px #25342530;
+}
+.quick-menu button { display: block; width: 100%; border: 0; border-radius: 4px; padding: 8px; text-align: left; color: #274d32; background: transparent; }
+.quick-menu button:hover, .quick-menu button.active { background: #e3ede3; }
+
 .viewer-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .editor-hint { margin: 0; padding: 8px 16px; font-size: .87rem; color: #54432d; }
+.mark-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 12px; max-height: 125px; overflow: auto; font-size: .875rem; }
+.mark-actions button { padding: 4px 8px; border: 1px solid #b7bcac; border-radius: 5px; background: #fffdf9; color: #315f3c; }
+#markText { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .pdf-stage {
   flex: 1;
@@ -138,7 +176,20 @@
 .pdf-page > canvas { display: block; width: 100%; height: 100%; }
 .annotation-layer { position: absolute; inset: 0; width: 100%; height: 100%; }
 .pdf-pages:not([data-tool="select"]) .annotation-layer { cursor: crosshair; touch-action: none; }
+.pdf-pages[data-tool="pan"] .annotation-layer { cursor: grab; }
+.pdf-pages[data-tool="pan"] .annotation-layer:active { cursor: grabbing; }
+.pdf-pages[data-tool="select"] .annotation-layer { pointer-events: none; }
+.pdf-pages[data-tool="select"] .annotation-layer .selectable-mark,
+.pdf-pages[data-tool="eraser"] .annotation-layer .selectable-mark { pointer-events: visiblePainted; cursor: pointer; }
+.annotation-layer .selected-mark { filter: drop-shadow(0 0 1px #2476b8); }
 .annotation-preview { pointer-events: none; }
+.pdf-text-layer { position: absolute; inset: 0; overflow: hidden; line-height: 1; transform-origin: top left; pointer-events: none; user-select: none; }
+.pdf-text-layer :is(span, br) { position: absolute; color: transparent; white-space: pre; transform-origin: top left; }
+.pdf-text-layer[data-main-rotation="90"] { transform: rotate(90deg) translateY(-100%); }
+.pdf-text-layer[data-main-rotation="180"] { transform: rotate(180deg) translate(-100%, -100%); }
+.pdf-text-layer[data-main-rotation="270"] { transform: rotate(270deg) translateX(-100%); }
+.pdf-pages[data-tool="select"] .pdf-text-layer { pointer-events: auto; user-select: text; cursor: text; }
+.pdf-text-layer span::selection { background: #568abe66; }
 
 .ocr-panel {
   display: grid;
@@ -176,6 +227,16 @@
   background: #fffdf9;
 }
 
+.signature-dialog { width: min(460px, calc(100% - 24px)); }
+.signature-dialog [hidden] { display: none; }
+.signature-dialog form, .signature-dialog label { display: grid; gap: 8px; }
+.signature-modes { display: flex; flex-wrap: wrap; gap: 6px; }
+.signature-dialog button { padding: 6px 10px; font: inherit; border: 1px solid #b7bcac; border-radius: 5px; background: #fffdf9; color: #315f3c; cursor: pointer; }
+.signature-dialog button[aria-pressed="true"], #applySignature { background: #315f3c; color: #fff; }
+#signaturePad { width: 100%; aspect-ratio: 864 / 280; border: 1px dashed #9caa93; background: white; touch-action: none; }
+#signatureStatus { margin: 0; color: #8d3027; }
+#signatureText { padding: 8px; font: italic 1.3rem Georgia, serif; }
+
 @media (max-width: 720px) {
   .editor-layout {
     grid-template-columns: 1fr;
@@ -187,5 +248,7 @@
   .thumbnail { flex: 0 0 62px; min-height: 64px; margin-bottom: 0; }
   .thumbnail canvas { max-height: 46px; }
   .editor-tools { flex-direction: row; border-right: 0; padding: 4px 8px; }
-  .editor-tools button { width: 36px; height: 32px; }
+  .editor-tools > button, .quick-tool summary { width: 36px; height: 32px; }
+  .quick-menu { top: calc(100% + 4px); left: 0; min-width: 150px; }
+  .quick-tool:nth-child(n+4) .quick-menu { left: auto; right: 0; }
 }
