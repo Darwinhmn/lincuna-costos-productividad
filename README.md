@@ -7,6 +7,7 @@ Aplicación estática para trabajar con documentos PDF desde el navegador, inspi
 - Unir varios PDF.
 - Dividir un PDF por páginas.
 - Extraer el texto de un PDF y crear un archivo DOCX.
+- Convertir tablas de PDF a Excel (.xlsx), con OCR para escaneos y una vista previa editable.
 - Reordenar las páginas de un PDF mediante arrastrar y soltar.
 - Registrar sugerencias de mejora localmente en el navegador.
 
@@ -19,6 +20,8 @@ npx serve .
 ```
 
 > Las librerías se descargan desde CDN al abrir la página. Los PDF se procesan localmente en el navegador. La conversión a Word extrae texto y no pretende preservar el diseño visual original del PDF.
+
+Para convertir una tabla, abre un PDF y elige **Más opciones → PDF a Excel**. Selecciona la zona de la tabla en el PDF original, extrae los datos y revisa las celdas resaltadas. Cada tabla extraída queda en una hoja del mismo archivo de Excel.
 
 ## Instalación en Windows
 

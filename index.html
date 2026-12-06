@@ -12,6 +12,7 @@
     <link rel="stylesheet" href="styles.css" />
     <link rel="stylesheet" href="pwa.css" />
     <link rel="stylesheet" href="editor.css" />
+    <link rel="stylesheet" href="pdf-excel.css" />
   </head>
   <body>
     <header class="topbar">
@@ -60,6 +61,7 @@
                 <button type="button" id="splitBatchButton">Dividir PDF</button>
                 <button type="button" id="splitPdfButton">Extraer esta página</button>
                 <button type="button" id="exportWordButton">Exportar texto a Word</button>
+                <button type="button" id="exportExcelButton">PDF a Excel</button>
               </div>
             </details>
             <button class="editor-export" id="exportPdfButton">Exportar PDF</button>
@@ -239,6 +241,60 @@
         <button class="primary-button" type="submit">Enviar sugerencia</button>
       </form>
       <p id="suggestionFeedback" class="feedback" aria-live="polite"></p>
+    </dialog>
+
+    <dialog id="excelDialog" class="dialog excel-dialog" aria-labelledby="excelTitle">
+      <header class="excel-heading">
+        <div><h2 id="excelTitle">PDF a Excel</h2><p>Selecciona una tabla del PDF y revisa los datos antes de exportar.</p></div>
+        <form method="dialog"><button id="closeExcel" class="editor-outline">Volver al editor</button></form>
+      </header>
+      <div class="excel-workspace">
+        <section class="excel-source" aria-labelledby="excelSourceTitle">
+          <h3 id="excelSourceTitle">Documento PDF</h3>
+          <div class="excel-controls">
+            <label>Página <select id="excelPage"></select></label>
+            <button type="button" id="excelWholePage" class="editor-outline">Página completa</button>
+            <button type="button" id="excelZoom" class="editor-outline" aria-pressed="false">Ampliar</button>
+          </div>
+          <p id="excelRegionHint">Delimita una tabla del PDF original o selecciona la página completa. Puedes corregir los datos en la vista previa.</p>
+          <div class="excel-pdf-scroll" id="excelPdfScroll">
+            <div id="excelPaper" class="excel-paper" hidden>
+              <canvas id="excelCanvas" aria-label="Vista previa del PDF"></canvas>
+              <div id="excelSelection" class="excel-selection" hidden></div>
+            </div>
+          </div>
+          <div class="excel-controls">
+            <label>Método <select id="excelMethod"><option value="auto">Automático</option><option value="native">Texto del PDF</option><option value="ocr">OCR para escaneos</option></select></label>
+            <button type="button" id="excelExtract" class="editor-export" disabled>Extraer tabla</button>
+          </div>
+        </section>
+        <section class="excel-result" aria-labelledby="excelResultTitle">
+          <h3 id="excelResultTitle">Vista previa de Excel</h3>
+          <label id="excelSheetLabel" hidden>Tabla <select id="excelSheet"></select></label>
+          <div id="excelTableControls" class="excel-table-controls" hidden>
+            <div class="excel-controls">
+              <label>Nombre de hoja <input id="excelSheetName" type="text" maxlength="31" /></label>
+              <button type="button" id="excelDeleteSheet" class="editor-outline">Quitar tabla</button>
+            </div>
+            <div class="excel-controls">
+              <label><input type="checkbox" id="excelHeaders" checked /> Primera fila como encabezado</label>
+              <label>Separador decimal <select id="excelDecimal"><option value="auto">Automático</option><option value=",">Coma (,)</option><option value=".">Punto (.)</option></select></label>
+            </div>
+          </div>
+          <div class="excel-grid" id="excelGrid">
+            <p class="excel-empty">Las tablas extraídas aparecerán aquí en hojas separadas.</p>
+          </div>
+          <div id="excelGridControls" class="excel-controls" hidden>
+            <button type="button" id="excelAddRow" class="editor-outline">Añadir fila</button>
+            <button type="button" id="excelAddCol" class="editor-outline">Añadir columna</button>
+          </div>
+          <p id="excelReview" hidden>Revisa las celdas resaltadas. Puedes corregir su contenido o elegir el tipo de cada columna.</p>
+        </section>
+      </div>
+      <footer class="excel-footer">
+        <p id="excelStatus" role="status" aria-live="polite"></p>
+        <button type="button" id="excelDownload" class="editor-export" disabled>Descargar Excel (.xlsx)</button>
+      </footer>
     </dialog>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>

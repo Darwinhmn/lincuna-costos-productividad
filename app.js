@@ -2,6 +2,7 @@ import * as pdfjsLib from "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168
 import { configureSignature, isLatinText } from "./signature.js";
 import { sampleTextStyle, wrapText } from "./text-style.js";
 import { configurePdfSplit } from "./split-pdf.js";
+import { configurePdfExcel } from "./pdf-excel.js";
 
 const pdfJsBase = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/";
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfJsBase + "pdf.worker.min.mjs";
@@ -352,6 +353,7 @@ function renderThumbnails() {
 }
 
 function clearBatch() {
+  pdfExcel.reset();
   renderId++;
   renderTask?.cancel();
   renderTask = null;
@@ -1249,7 +1251,8 @@ document.addEventListener("pointerdown", event => {
   }
 }, true);
 document.addEventListener("keydown", event => {
-  if (ui.pdfEditor.hidden || ui.signatureDialog.open || ui.suggestionDialog.open || ui.resetBatchDialog.open || ui.splitDialog.open) return;
+  if (ui.pdfEditor.hidden || ui.signatureDialog.open || ui.suggestionDialog.open || ui.resetBatchDialog.open ||
+      ui.splitDialog.open || ui.excelDialog.open) return;
   const openMenu = quickTools.find(group => group.open);
   if (event.key === "Escape") {
     if (openMenu) {
@@ -1475,6 +1478,21 @@ ui.splitBatchButton.onclick = () => {
   if (busy || (pendingEdit?.dirty && !commitInlineEdit())) return;
   ui.extraExport.open = false;
   openSplitDialog(pages.length);
+};
+
+const pdfExcel = configurePdfExcel(ui, {
+  download, transform: pdfjsLib.Util.transform,
+  source(index) {
+    const model = pages[index];
+    const source = originals[model.source];
+    return { pdfPage: source.pages[model.index], viewport: viewportFor(model), canCopy: source.canCopy };
+  }
+});
+ui.exportExcelButton.onclick = () => {
+  if (busy || !pages.length || (pendingEdit?.dirty && !commitInlineEdit())) return;
+  closeEdit();
+  ui.extraExport.open = false;
+  pdfExcel.open(pages.length, activeIndex());
 };
 
 ui.splitPdfButton.onclick = () => {
