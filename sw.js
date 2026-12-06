@@ -1,5 +1,5 @@
-const CACHE_NAME = "lincuna-pdf-v9";
-const APP_SHELL = ["./", "./index.html", "./styles.css", "./pwa.css", "./editor.css", "./app.js", "./signature.js", "./text-style.js", "./manifest.webmanifest", "./assets/lincuna-logo.png", "./assets/pwa-icon.svg"];
+const CACHE_NAME = "lincuna-pdf-v10";
+const APP_SHELL = ["./", "./index.html", "./styles.css", "./pwa.css", "./editor.css", "./app.js", "./signature.js", "./text-style.js", "./split-pdf.js", "./manifest.webmanifest", "./assets/lincuna-logo.png", "./assets/pwa-icon.svg"];
 
 self.addEventListener("install", event => {
   event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(APP_SHELL)));

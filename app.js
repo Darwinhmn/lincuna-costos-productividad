@@ -1,6 +1,7 @@
 import * as pdfjsLib from "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs";
 import { configureSignature, isLatinText } from "./signature.js";
 import { sampleTextStyle, wrapText } from "./text-style.js";
+import { configurePdfSplit } from "./split-pdf.js";
 
 const pdfJsBase = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/";
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfJsBase + "pdf.worker.min.mjs";
@@ -69,6 +70,7 @@ let signatureToPlace = null;
 let textLayerTask = null;
 let snapshotBlob = null;
 let snapshotRevision = 0;
+let newPageIds = new Set();
 
 function svg(name, attrs) {
   const element = document.createElementNS("http://www.w3.org/2000/svg", name);
@@ -120,11 +122,13 @@ function setTool(next) {
 
 function updateControls() {
   const index = activeIndex();
-  ui.editorFileName.textContent = `${originals.length} PDF · ${pages.length} ${pages.length === 1 ? "página" : "páginas"} en el lote`;
+  const sourcesInBatch = new Set(pages.map(page => page.source)).size;
+  ui.editorFileName.textContent = `${sourcesInBatch} PDF · ${pages.length} ${pages.length === 1 ? "página" : "páginas"} en el lote`;
   ui.editorPageInfo.textContent = index < 0 ? "Página —" : `Página ${index + 1} de ${pages.length}`;
   ui.prevPage.disabled = ui.moveEarlier.disabled = index <= 0;
   ui.nextPage.disabled = ui.moveLater.disabled = index < 0 || index === pages.length - 1;
   ui.removePage.disabled = pages.length <= 1;
+  ui.splitBatchButton.disabled = pages.length < 2;
   ui.undoButton.disabled = !undo.length;
   ui.redoButton.disabled = !redo.length;
   for (const button of ui.pageThumbnails.querySelectorAll("button")) {
@@ -316,6 +320,7 @@ function renderThumbnails() {
     const file = originals[model.source].file;
     button.type = "button";
     button.className = "thumbnail";
+    button.classList.toggle("new-page", newPageIds.has(model.id));
     button.dataset.pageId = model.id;
     button.title = `${file.name} · Página original ${model.index + 1}`;
     button.draggable = true;
@@ -329,11 +334,13 @@ function renderThumbnails() {
       event.dataTransfer.setData("text/plain", model.id);
     });
     button.addEventListener("dragover", event => {
+      if (event.dataTransfer.types.includes("Files")) return;
       event.preventDefault();
       button.classList.add("drop-target");
     });
     button.addEventListener("dragleave", () => button.classList.remove("drop-target"));
     button.addEventListener("drop", event => {
+      if (event.dataTransfer.types.includes("Files")) return;
       event.preventDefault();
       button.classList.remove("drop-target");
       movePage(pages.findIndex(page => page.id === event.dataTransfer.getData("text/plain")), index);
@@ -353,6 +360,7 @@ function clearBatch() {
   thumbObserver?.disconnect();
   for (const source of originals.splice(0)) source.pdf.destroy().catch(console.error);
   pages = [];
+  newPageIds.clear();
   selectedId = null;
   manualZoom = null;
   undo.length = redo.length = 0;
@@ -362,6 +370,8 @@ function clearBatch() {
   ui.pdfEditor.hidden = true;
   ui.extraExport.open = false;
   ui.pdfInput.value = "";
+  ui.appendPdfInput.value = "";
+  ui.pagesPanel.classList.remove("is-file-target");
   document.body.classList.remove("is-editing-batch");
   for (const group of quickTools) {
     group.open = false;
@@ -378,17 +388,24 @@ function returnToStart(message) {
   ui["hero-title"].focus({ preventScroll: true });
 }
 
-async function loadFiles(selection) {
-  if (busy) return;
+async function loadFiles(selection, append = false) {
+  if (busy || (append && !pages.length)) return;
+  const report = append ? setHint : message => { ui.fileStatus.textContent = message; };
   const files = [...selection].filter(file => file.type === "application/pdf" || /\.pdf$/i.test(file.name));
   if (!files.length) {
-    ui.fileStatus.textContent = "Selecciona uno o más archivos PDF.";
+    report("Selecciona uno o más archivos PDF.");
+    return;
+  }
+  if (append && pendingEdit?.dirty && !commitInlineEdit()) {
+    ui.appendPdfInput.value = "";
     return;
   }
   busy = true;
   ui.pdfInput.disabled = true;
-  ui.fileStatus.textContent = "Preparando documentos…";
+  ui.appendPdfInput.disabled = ui.addPdfButton.disabled = true;
+  report(append ? "Añadiendo PDF al lote…" : "Preparando documentos…");
   const loaded = [];
+  let integrated = false;
   try {
     for (const file of files) {
       const bytes = await file.arrayBuffer();
@@ -405,11 +422,28 @@ async function loadFiles(selection) {
         throw error;
       }
     }
+    const offset = append ? originals.length : 0;
+    const inserted = loaded.flatMap((source, sourceIndex) => source.pages.map((page, index) => ({
+      id: crypto.randomUUID(), source: offset + sourceIndex, index, rotation: page.rotate, edits: []
+    })));
+    if (!inserted.length) throw Error("El archivo no contiene páginas.");
+    if (append) {
+      remember();
+      originals.push(...loaded);
+      pages.push(...inserted);
+      integrated = true;
+      newPageIds = new Set(inserted.map(page => page.id));
+      const { scrollTop, scrollLeft } = ui.pageThumbnails;
+      renderThumbnails();
+      ui.pageThumbnails.scrollTo({ top: scrollTop, left: scrollLeft, behavior: "instant" });
+      updateControls();
+      setHint(inserted.length === 1 ? "1 página añadida al final." : `${inserted.length} páginas añadidas al final.`);
+      return;
+    }
     clearBatch();
     originals.push(...loaded);
-    pages = originals.flatMap((source, sourceIndex) => source.pages.map((page, index) => ({
-      id: crypto.randomUUID(), source: sourceIndex, index, rotation: page.rotate, edits: []
-    })));
+    pages = inserted;
+    integrated = true;
     selectedId = pages[0]?.id;
     ui.pdfEditor.hidden = false;
     document.body.classList.add("is-editing-batch");
@@ -417,13 +451,17 @@ async function loadFiles(selection) {
     refreshPages();
     ui.editorFileName.focus({ preventScroll: true });
   } catch (error) {
-    for (const source of loaded) source.pdf.destroy().catch(console.error);
+    if (!integrated) for (const source of loaded) source.pdf.destroy().catch(console.error);
     console.error(error);
-    ui.fileStatus.textContent = "No se pudo abrir el lote. Revisa que los PDF sean válidos y estén desbloqueados.";
+    report(integrated ? "No se pudo completar la vista de los archivos."
+      : append ? "No se añadieron archivos. Revisa que sean PDF válidos y estén desbloqueados."
+      : "No se pudo abrir el lote. Revisa que los PDF sean válidos y estén desbloqueados.");
   } finally {
     busy = false;
     ui.pdfInput.disabled = false;
+    ui.appendPdfInput.disabled = ui.addPdfButton.disabled = false;
     ui.pdfInput.value = "";
+    ui.appendPdfInput.value = "";
   }
 }
 
@@ -1069,6 +1107,35 @@ async function drawEdit(output, page, model, edit, fonts) {
   }
 }
 
+async function buildPdf(models) {
+  const output = await PDFDocument.create();
+  const fonts = { italic: await output.embedFont(StandardFonts.HelveticaOblique) };
+  for (const model of models) {
+    for (const edit of model.edits) {
+      if (!["revision", "text"].includes(edit.type)) continue;
+      const face = edit.face ?? defaultCorrectionFace;
+      const name = correctionFaces[face.family].pdf[Number(face.bold) + 2 * Number(face.italic)];
+      fonts[name] ??= await output.embedFont(name);
+    }
+  }
+  const copied = new Map();
+  const bySource = new Map();
+  for (const model of models) {
+    if (!bySource.has(model.source)) bySource.set(model.source, []);
+    bySource.get(model.source).push(model);
+  }
+  for (const [sourceIndex, group] of bySource) {
+    const copies = await output.copyPages(originals[sourceIndex].pdfLib, group.map(model => model.index));
+    group.forEach((model, index) => copied.set(model.id, copies[index]));
+  }
+  for (const model of models) {
+    const page = output.addPage(copied.get(model.id));
+    page.setRotation(degrees(model.rotation));
+    for (const edit of model.edits) await drawEdit(output, page, model, edit, fonts);
+  }
+  return output.save();
+}
+
 async function exportPdf(models = pages, name = "lincuna-lote-editado.pdf") {
   if (busy || !models.length) return;
   if (pendingEdit?.dirty && !commitInlineEdit()) return;
@@ -1079,29 +1146,7 @@ async function exportPdf(models = pages, name = "lincuna-lote-editado.pdf") {
   ui.exportPdfButton.textContent = "Exportando…";
   closeEdit();
   try {
-    const output = await PDFDocument.create();
-    const fonts = { italic: await output.embedFont(StandardFonts.HelveticaOblique) };
-    for (const model of models) {
-      for (const edit of model.edits) {
-        if (!["revision", "text"].includes(edit.type)) continue;
-        const face = edit.face ?? defaultCorrectionFace;
-        const name = correctionFaces[face.family].pdf[Number(face.bold) + 2 * Number(face.italic)];
-        fonts[name] ??= await output.embedFont(name);
-      }
-    }
-    const copied = new Map();
-    for (const [sourceIndex, source] of originals.entries()) {
-      const group = models.filter(model => model.source === sourceIndex);
-      if (!group.length) continue;
-      const copies = await output.copyPages(source.pdfLib, group.map(model => model.index));
-      group.forEach((model, index) => copied.set(model.id, copies[index]));
-    }
-    for (const model of models) {
-      const page = output.addPage(copied.get(model.id));
-      page.setRotation(degrees(model.rotation));
-      for (const edit of model.edits) await drawEdit(output, page, model, edit, fonts);
-    }
-    download(await output.save(), name);
+    download(await buildPdf(models), name);
     returnToStart("PDF exportado. Selecciona o arrastra archivos para empezar otro lote.");
   } catch (error) {
     console.error(error);
@@ -1116,6 +1161,17 @@ async function exportPdf(models = pages, name = "lincuna-lote-editado.pdf") {
 }
 
 ui.pdfInput.addEventListener("change", event => loadFiles(event.target.files));
+ui.addPdfButton.onclick = () => { if (!busy) ui.appendPdfInput.click(); };
+ui.appendPdfInput.addEventListener("change", event => loadFiles(event.target.files, true));
+for (const type of ["dragenter", "dragover", "dragleave", "drop"]) {
+  ui.pdfEditor.addEventListener(type, event => {
+    if (!event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    if (type === "dragleave" && ui.pdfEditor.contains(event.relatedTarget)) return;
+    ui.pagesPanel.classList.toggle("is-file-target", !busy && (type === "dragenter" || type === "dragover"));
+    if (type === "drop") loadFiles(event.dataTransfer.files, true);
+  });
+}
 for (const type of ["dragenter", "dragover", "dragleave", "drop"]) {
   ui.dropzone.addEventListener(type, event => {
     event.preventDefault();
@@ -1193,7 +1249,7 @@ document.addEventListener("pointerdown", event => {
   }
 }, true);
 document.addEventListener("keydown", event => {
-  if (ui.pdfEditor.hidden || ui.signatureDialog.open || ui.suggestionDialog.open || ui.resetBatchDialog.open) return;
+  if (ui.pdfEditor.hidden || ui.signatureDialog.open || ui.suggestionDialog.open || ui.resetBatchDialog.open || ui.splitDialog.open) return;
   const openMenu = quickTools.find(group => group.open);
   if (event.key === "Escape") {
     if (openMenu) {
@@ -1397,6 +1453,29 @@ new ResizeObserver(() => {
   scheduleRender();
 }).observe(ui.pdfStage);
 window.addEventListener("resize", scheduleRender);
+
+const openSplitDialog = configurePdfSplit(ui, {
+  download,
+  async buildParts(groups) {
+    if (busy) throw Error("Hay otra operación en curso.");
+    busy = true;
+    try {
+      const parts = [];
+      for (const { name, pageIndices } of groups) {
+        const bytes = await buildPdf(pageIndices.map(index => pages[index]));
+        parts.push({ name, bytes });
+      }
+      return parts;
+    } finally {
+      busy = false;
+    }
+  }
+});
+ui.splitBatchButton.onclick = () => {
+  if (busy || (pendingEdit?.dirty && !commitInlineEdit())) return;
+  ui.extraExport.open = false;
+  openSplitDialog(pages.length);
+};
 
 ui.splitPdfButton.onclick = () => {
   ui.extraExport.open = false;
