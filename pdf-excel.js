@@ -1,5 +1,6 @@
 import { detectGrid, makeTable, ocrTokens, removeGridFromOcr, spreadsheetValue } from "./table-extraction.js";
 import { assembleWorkbook, cleanPageForOcr, extractPageTables, pageAsText } from "./document-tables.js";
+import { preparePageLayout, renderPageWorksheet } from "./pdf-layout-excel.js";
 
 const workbookMime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 const excelJsUrl = "https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js";
@@ -43,7 +44,7 @@ async function renderCrop({ pdfPage, viewport }, region, scale) {
   return canvas;
 }
 
-async function pdfTokens({ pdfPage, viewport }, region, transform) {
+async function pdfTokens({ pdfPage, viewport }, region, transform, withFont = false) {
   const { items } = await pdfPage.getTextContent();
   return items.flatMap(item => {
     if (!item.str?.trim() || !item.width) return [];
@@ -52,12 +53,14 @@ async function pdfTokens({ pdfPage, viewport }, region, transform) {
     const height = item.height || Math.hypot(a, b);
     const y = baseline - height * .83;
     const stride = item.width / item.str.length;
+    const font = withFont && pdfPage.commonObjs.has(item.fontName) ? pdfPage.commonObjs.get(item.fontName) : null;
+    const bold = font?.bold || /bold|black|heavy/i.test(font?.name ?? "");
     if (y + height / 2 < region.y || y + height / 2 > region.y + region.height) return [];
     return [...item.str.matchAll(/\S+(?:[ \t](?=\S)\S+)*/g)].flatMap(match => {
       const start = x + match.index * stride;
       const width = match[0].length * stride;
       if (start + width / 2 < region.x || start + width / 2 > region.x + region.width) return [];
-      return [{ x: start, y, width, height, text: match[0], confidence: 100 }];
+      return [{ x: start, y, width, height, text: match[0], confidence: 100, bold }];
     });
   });
 }
@@ -153,7 +156,7 @@ async function writeWorkbook(sheets) {
   return workbook.xlsx.writeBuffer();
 }
 
-export function configurePdfExcel(ui, { source, sourceId, imageOps, transform, download }) {
+export function configurePdfExcel(ui, { source, sourceId, ops, transform, download }) {
   const sheets = [];
   let sheetIndex = -1;
   let nextSheet = 1;
@@ -166,6 +169,7 @@ export function configurePdfExcel(ui, { source, sourceId, imageOps, transform, d
   let activePage = 0;
   let pageCount = 0;
   let automatic;
+  const imageOps = [ops.paintImageXObject, ops.paintInlineImageXObject, ops.paintInlineImageXObjectGroup, ops.paintImageXObjectRepeat];
 
   const currentSheet = () => sheets[sheetIndex];
   const say = message => { ui.excelStatus.textContent = message; };
@@ -584,6 +588,50 @@ export function configurePdfExcel(ui, { source, sourceId, imageOps, transform, d
     }
   };
   return {
+    async downloadDocument(count, name, status) {
+      const { Workbook } = await loadExcelJs();
+      const workbook = new Workbook();
+      const failed = [];
+      let worker;
+      let progress = "";
+      try {
+        for (let index = 0; index < count; index++) {
+          progress = "Convirtiendo a Excel · página " + (index + 1) + " de " + count;
+          status(progress + "…");
+          try {
+            const page = source(index);
+            if (!page.canCopy) { failed.push(index + 1); continue; }
+            const full = { x: 0, y: 0, width: page.viewport.width, height: page.viewport.height };
+            const operators = await page.pdfPage.getOperatorList();
+            let canvas = await renderCrop(page, full, 2);
+            let tokens = await pdfTokens(page, full, transform, true);
+            if (!tokens.length || (tokens.length < 8 && operators.fnArray.some(operation => imageOps.includes(operation)))) {
+              worker ??= await createOcr(percent => status(progress + " · OCR " + percent + "%"));
+              canvas = await renderCrop(page, full, 3);
+              const scan = await readScan(canvas, full, worker, { wholePage: true });
+              if (scan.tokens.length > tokens.length) tokens = scan.tokens;
+              canvas.getContext("2d").putImageData(scan.pixels, 0, 0);
+            }
+            const layout = preparePageLayout(page, canvas, tokens, operators, ops, transform);
+            if (!layout) { failed.push(index + 1); continue; }
+            renderPageWorksheet(workbook, "Página " + (index + 1), layout);
+          } catch (error) {
+            console.error(error);
+            failed.push(index + 1);
+          }
+        }
+        const omitted = failed.length ? " Páginas sin convertir: " + failed.join(", ") + "." : "";
+        if (!workbook.worksheets.length) {
+          status("No se encontró contenido que se pueda convertir a Excel." + omitted);
+          return;
+        }
+        status("Preparando el archivo de Excel…");
+        download(await workbook.xlsx.writeBuffer(), name, workbookMime);
+        status("Descarga de Excel iniciada." + omitted);
+      } finally {
+        if (worker) await worker.terminate().catch(console.error);
+      }
+    },
     open(count, index) {
       pageCount = count;
       activePage = Math.max(0, index);

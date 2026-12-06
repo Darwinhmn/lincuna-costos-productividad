@@ -1481,9 +1481,7 @@ ui.splitBatchButton.onclick = () => {
 };
 
 const pdfExcel = configurePdfExcel(ui, {
-  download, transform: pdfjsLib.Util.transform,
-  imageOps: [pdfjsLib.OPS.paintImageXObject, pdfjsLib.OPS.paintInlineImageXObject,
-    pdfjsLib.OPS.paintInlineImageXObjectGroup, pdfjsLib.OPS.paintImageXObjectRepeat],
+  download, transform: pdfjsLib.Util.transform, ops: pdfjsLib.OPS,
   sourceId: index => pages[index].source,
   source(index) {
     const model = pages[index];
@@ -1491,7 +1489,29 @@ const pdfExcel = configurePdfExcel(ui, {
     return { pdfPage: source.pages[model.index], viewport: viewportFor(model), canCopy: source.canCopy };
   }
 });
-ui.exportExcelButton.onclick = () => {
+ui.exportExcelButton.onclick = async () => {
+  if (busy || !pages.length || (pendingEdit?.dirty && !commitInlineEdit())) return;
+  closeEdit();
+  ui.extraExport.open = false;
+  ui.extraExport.querySelector("summary").focus();
+  const batch = new Set(pages.map(model => model.source));
+  const base = batch.size === 1 ? originals[batch.values().next().value].file.name.replace(/\.pdf$/i, "") : "lincuna-lote";
+  busy = true;
+  ui.exportExcelButton.disabled = true;
+  ui.excelOptionsButton.disabled = true;
+  setHint("Preparando la conversión a Excel…");
+  try {
+    await pdfExcel.downloadDocument(pages.length, (base || "lincuna") + ".xlsx", setHint);
+  } catch (error) {
+    console.error(error);
+    setHint(error.message?.startsWith("No se pudo") ? error.message : "No se pudo descargar el Excel. Vuelve a intentarlo.");
+  } finally {
+    busy = false;
+    ui.exportExcelButton.disabled = false;
+    ui.excelOptionsButton.disabled = false;
+  }
+};
+ui.excelOptionsButton.onclick = () => {
   if (busy || !pages.length || (pendingEdit?.dirty && !commitInlineEdit())) return;
   closeEdit();
   ui.extraExport.open = false;
