@@ -29,7 +29,7 @@
 }
 
 .pdf-editor button:disabled { opacity: .45; cursor: default; }
-.editor-outline, .editor-export, .viewer-bar button, .page-actions button, .ocr-panel button {
+.editor-outline, .editor-export, .viewer-bar button, .page-actions button {
   border: 1px solid #b7bcac;
   border-radius: 6px;
   padding: 6px 10px;
@@ -37,7 +37,7 @@
   color: var(--editor-green);
 }
 
-.editor-export, .editor-outline[aria-pressed="true"], .ocr-panel button[type="submit"] {
+.editor-export, .editor-outline[aria-pressed="true"] {
   background: var(--editor-green);
   border-color: var(--editor-green);
   color: #fff;
@@ -209,6 +209,7 @@
 .pdf-pages[data-tool="select"] .annotation-layer .selectable-mark,
 .pdf-pages[data-tool="eraser"] .annotation-layer .selectable-mark { pointer-events: visiblePainted; cursor: pointer; }
 .annotation-layer .selected-mark { filter: drop-shadow(0 0 1px #2476b8); }
+.annotation-layer .editing-mark { visibility: hidden; pointer-events: none; }
 .annotation-preview { pointer-events: none; }
 .pdf-text-layer { position: absolute; inset: 0; overflow: hidden; line-height: 1; transform-origin: top left; pointer-events: none; user-select: none; }
 .pdf-text-layer :is(span, br) { position: absolute; color: transparent; white-space: pre; transform-origin: top left; }
@@ -220,40 +221,78 @@
 .pdf-pages:is([data-tool="highlight"], [data-tool="underline"], [data-tool="strike"]) .pdf-text-layer span { pointer-events: auto; cursor: text; }
 .pdf-text-layer span::selection { background: #568abe66; }
 
-.ocr-panel {
-  display: grid;
-  gap: 6px;
-  padding: 8px 16px 12px;
-  border-top: 1px solid #d8cec0;
-  background: #fffdf9;
+.inline-editor {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
 }
 
-.ocr-panel textarea {
-  width: 100%;
-  min-height: 2.2rem;
-  padding: 6px;
-  font: inherit;
-  border: 1px solid #b7bcac;
-  border-radius: 4px;
-  resize: vertical;
-}
-
-.correction-style {
+.inline-edit-toolbar {
+  position: absolute;
+  z-index: 2;
   display: flex;
   align-items: center;
+  gap: 4px;
   flex-wrap: wrap;
-  gap: 6px 12px;
-  font-size: .875rem;
+  width: max-content;
+  padding: 4px;
+  border: 1px solid #c2cbbf;
+  border-radius: 7px;
+  background: #fffdf8;
+  box-shadow: 0 3px 12px #283d3433;
+  font-size: .82rem;
+  pointer-events: auto;
 }
 
-.correction-style select {
-  max-width: 100%;
-  padding: 4px 6px;
+.inline-edit-mask, .inline-editor textarea {
+  position: absolute;
+  outline: 1px solid #3f7c51;
+}
+
+.inline-editor textarea {
+  z-index: 1;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  border: 0;
+  border-radius: 0;
+  resize: none;
+  background: #fffefcf5;
+  pointer-events: auto;
+}
+
+.inline-editor:has(.inline-edit-mask:not([hidden])) textarea { background: transparent; }
+.edit-tool-label { padding: 0 4px; }
+.inline-edit-toolbar:has(.correction-style:not([hidden])) .edit-tool-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.correction-style { display: flex; align-items: center; gap: 4px; }
+.inline-edit-toolbar :is(button, select, input[type="number"], input[type="color"], .style-toggle) {
+  min-height: 27px;
+  padding: 3px 4px;
   font: inherit;
   color: #282921;
-  border: 1px solid #b7bcac;
+  border: 1px solid #c2cbbf;
   border-radius: 4px;
   background: #fffdf9;
+}
+.inline-edit-toolbar button { min-width: 26px; }
+.inline-edit-toolbar button[type="submit"] { background: #315f3c; color: white; }
+.inline-edit-toolbar input[type="number"] { width: 46px; }
+.inline-edit-toolbar input[type="color"] { width: 29px; cursor: pointer; }
+.inline-edit-toolbar .style-toggle { position: relative; min-width: 25px; text-align: center; cursor: pointer; }
+.style-toggle input { position: absolute; inset: 0; opacity: 0; margin: 0; width: 100%; height: 100%; cursor: pointer; }
+.style-toggle:has(input:checked) { background: #e0ede1; border-color: #66846b; }
+.style-toggle:focus-within { outline: 2px solid #315f3c; outline-offset: 1px; }
+@media (max-width: 500px) {
+  .inline-edit-toolbar { gap: 3px; }
+  .inline-edit-toolbar select { max-width: 73px; }
+  .inline-edit-toolbar input[type="number"] { width: 42px; }
 }
 
 .signature-dialog { width: min(460px, calc(100% - 24px)); }

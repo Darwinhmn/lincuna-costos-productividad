@@ -116,21 +116,29 @@
             </div>
             <div class="mark-actions" id="commentsPanel" hidden aria-label="Comentarios de la página"></div>
             <div class="mark-actions" id="snapshotActions" hidden aria-label="Acciones de la captura"><button id="copySnapshot">Copiar imagen</button><button id="downloadSnapshot">Descargar PNG</button><button id="closeSnapshot">Cerrar</button></div>
-            <form class="ocr-panel" id="ocrPanel" hidden>
-              <label id="editFieldLabel" for="ocrText">Texto</label>
-              <div class="correction-style" id="correctionStyle" hidden>
-                <label for="correctionFamily">Fuente</label>
-                <select id="correctionFamily">
-                  <option value="sans">Sin serifas (Helvetica)</option>
-                  <option value="serif">Con serifas (Times)</option>
-                  <option value="mono">Monoespaciada (Courier)</option>
-                </select>
-                <label><input id="correctionBold" type="checkbox" /> Negrita</label>
-                <label><input id="correctionItalic" type="checkbox" /> Cursiva</label>
-              </div>
-              <textarea id="ocrText" required aria-labelledby="editFieldLabel"></textarea>
-              <div><button type="button" id="cancelEdit">Cancelar</button><button id="applyOcrButton" type="submit">Aplicar</button></div>
-            </form>
+            <div id="inlineEditorHome" hidden>
+              <form class="inline-editor" id="ocrPanel" autocomplete="off" hidden>
+                <div class="inline-edit-toolbar" id="inlineToolbar" role="group" aria-label="Formato de texto">
+                  <label class="edit-tool-label" id="editFieldLabel" for="ocrText">Texto</label>
+                  <div class="correction-style" id="correctionStyle" hidden>
+                    <select id="correctionFamily" aria-label="Fuente" title="Fuente">
+                      <option value="sans">Helvetica</option>
+                      <option value="serif">Times</option>
+                      <option value="mono">Courier</option>
+                    </select>
+                    <input id="correctionSize" type="number" min="4" max="144" step="any" aria-label="Tamaño en puntos" title="Tamaño en puntos" />
+                    <input id="correctionColor" type="color" aria-label="Color del texto" title="Color del texto" />
+                    <label class="style-toggle" title="Negrita"><input id="correctionBold" type="checkbox" aria-label="Negrita" /><strong>N</strong></label>
+                    <label class="style-toggle" title="Cursiva"><input id="correctionItalic" type="checkbox" aria-label="Cursiva" /><em>C</em></label>
+                    <label class="style-toggle" title="Subrayado"><input id="correctionUnderline" type="checkbox" aria-label="Subrayado" /><u>S</u></label>
+                  </div>
+                  <button type="button" id="cancelEdit" aria-label="Cancelar" title="Cancelar">✕</button>
+                  <button id="applyOcrButton" type="submit" aria-label="Aplicar" title="Aplicar (Ctrl+Enter)">✓</button>
+                </div>
+                <div id="inlineEditMask" class="inline-edit-mask" hidden></div>
+                <textarea id="ocrText" aria-labelledby="editFieldLabel" spellcheck="false"></textarea>
+              </form>
+            </div>
             <div class="pdf-stage" id="pdfStage"><div id="pdfPages" class="pdf-pages"></div></div>
           </div>
         </div>

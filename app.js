@@ -1,5 +1,6 @@
 import * as pdfjsLib from "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs";
 import { configureSignature, isLatinText } from "./signature.js";
+import { sampleTextStyle, wrapText } from "./text-style.js";
 
 const pdfJsBase = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/";
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfJsBase + "pdf.worker.min.mjs";
@@ -141,6 +142,8 @@ function updateControls() {
 function closeEdit() {
   pendingEdit = null;
   ui.ocrPanel.hidden = true;
+  ui.inlineEditorHome.append(ui.ocrPanel);
+  ui.pdfPages.querySelector(".editing-mark")?.classList.remove("editing-mark");
 }
 
 function remember() {
@@ -261,7 +264,18 @@ async function renderPage() {
     renderOverlay(overlay, model, base);
     attachOverlay(overlay, model, base);
     clearSelectedText();
+    const focusEdit = document.activeElement === ui.ocrText;
+    const caret = ui.ocrText.selectionStart;
+    const end = ui.ocrText.selectionEnd;
     ui.pdfPages.replaceChildren(page);
+    if (pendingEdit?.model === model) {
+      page.append(ui.ocrPanel);
+      updateCorrectionPreview();
+      if (focusEdit) {
+        ui.ocrText.focus({ preventScroll: true });
+        ui.ocrText.setSelectionRange(caret, end);
+      }
+    }
     const layerTask = new pdfjsLib.TextLayer({ textContentSource: pdfPage.streamTextContent(), container: textLayer, viewport });
     textLayerTask = layerTask;
     layerTask.render().catch(error => {
@@ -465,7 +479,7 @@ function overlayShape(group, edit) {
   } else if (edit.type === "signature-image") {
     group.append(svg("image", { x, y, width, height, href: edit.image }));
   } else if (edit.type === "highlight" || edit.type === "revision") {
-    group.append(svg("rect", { x, y, width, height, fill: edit.type === "revision" ? "#fff" : "#ffdc26",
+    group.append(svg("rect", { x, y, width, height, fill: edit.type === "revision" ? edit.background ?? "#fff" : "#ffdc26",
       opacity: edit.type === "revision" ? 1 : 0.42 }));
   } else if (edit.type === "underline" || edit.type === "strike") {
     const lineY = y + height * (edit.type === "underline" ? 1 : 0.55);
@@ -477,27 +491,47 @@ function overlayShape(group, edit) {
     marker.append(tooltip);
     group.append(marker, svg("path", { d: `M${x + 5} ${y + 15}v4l4-4m-5-9h10m-10 4h6`, fill: "none", stroke: "#684b28" }));
   }
-  if (["text", "signature", "revision"].includes(edit.type)) {
+  if (["text", "signature", "revision"].includes(edit.type) && edit.text) {
     const face = edit.face ?? defaultCorrectionFace;
-    const label = svg("text", { x, y: edit.baseline ?? y + edit.size, fill: edit.type === "revision" ? "#161616" : "#315f3c",
-      "font-size": edit.size, "font-family": correctionFaces[face.family].css, "font-weight": face.bold ? "bold" : "normal",
-      "font-style": face.italic || edit.type === "signature" ? "italic" : "normal" });
-    if (edit.type === "revision") {
-      const measurement = measureText(edit.text, edit.size, face);
-      if (measurement > width - 1) {
-        label.setAttribute("textLength", width - 1);
+    const color = textColor(edit);
+    for (const [index, text] of editLines(edit).entries()) {
+      if (!text) continue;
+      const baseline = (edit.baseline ?? y + edit.size) + index * edit.size * 1.2;
+      const label = svg("text", { x, y: baseline, fill: color, "font-size": edit.size,
+        "font-family": correctionFaces[face.family].css, "font-weight": face.bold ? "bold" : "normal",
+        "font-style": face.italic || edit.type === "signature" ? "italic" : "normal" });
+      const naturalWidth = measureText(text, edit.size, face);
+      const useWidth = Math.min(naturalWidth, edit.maxWidth ?? naturalWidth);
+      if (useWidth < naturalWidth) {
+        label.setAttribute("textLength", useWidth);
         label.setAttribute("lengthAdjust", "spacingAndGlyphs");
       }
+      label.textContent = text;
+      group.append(label);
+      if (edit.underline) {
+        const underlineY = baseline + lineOffset(edit);
+        group.append(svg("line", { x1: x, x2: x + useWidth, y1: underlineY, y2: underlineY,
+          stroke: color, "stroke-width": Math.max(0.55, edit.size * 0.045) }));
+      }
     }
-    label.textContent = edit.text;
-    group.append(label);
   }
 }
 
+function lineOffset(edit) { return edit.underlineOffset ?? Math.max(1, edit.size * 0.12); }
+function textColor(edit) { return edit.color ?? (edit.type === "revision" ? "#161616" : "#315f3c"); }
+function pdfColor(color) { return rgb(...color.slice(1).match(/../g).map(value => parseInt(value, 16) / 255)); }
+
+function editLines(edit) {
+  if (edit.type !== "text") return [edit.text];
+  const face = edit.face ?? defaultCorrectionFace;
+  return wrapText(edit.text, edit.maxWidth ?? 360, text => measureText(text, edit.size, face));
+}
+
+let measureContext;
 function measureText(text, size, face) {
-  const context = document.createElement("canvas").getContext("2d");
-  context.font = `${face.italic ? "italic" : "normal"} ${face.bold ? 700 : 400} ${size}px ${correctionFaces[face.family].css}`;
-  return context.measureText(text).width;
+  measureContext ??= document.createElement("canvas").getContext("2d");
+  measureContext.font = `${face.italic ? "italic" : "normal"} ${face.bold ? 700 : 400} ${size}px ${correctionFaces[face.family].css}`;
+  return measureContext.measureText(text).width;
 }
 
 function findCorrectionFace(pdfPage, item, style) {
@@ -513,8 +547,9 @@ function findCorrectionFace(pdfPage, item, style) {
 
 function renderOverlay(layer, model, viewport) {
   const groups = model.edits.map((edit, index) => {
+    const editing = edit === pendingEdit?.original ? " editing-mark" : "";
     const group = svg("g", { transform: editTransform(viewportFor(model, edit.rotation), viewport),
-      "data-mark": index, class: edit === selectedMark ? "selectable-mark selected-mark" : "selectable-mark" });
+      "data-mark": index, class: (edit === selectedMark ? "selectable-mark selected-mark" : "selectable-mark") + editing });
     overlayShape(group, edit);
     return group;
   });
@@ -598,17 +633,25 @@ function captureSelectedText() {
 }
 
 function showEdit(model, edit, label, text = "") {
-  pendingEdit = { model, edit, original: model.edits.includes(edit) ? edit : null };
+  const page = ui.pdfPages.firstElementChild;
+  if (!page || page.dataset.pageId !== model.id) return;
+  closeEdit();
+  pendingEdit = { model, edit, original: model.edits.includes(edit) ? edit : null, dirty: false };
+  if (pendingEdit.original) page.querySelector(`[data-mark="${model.edits.indexOf(edit)}"]`)?.classList.add("editing-mark");
   ui.editFieldLabel.textContent = label;
   ui.ocrText.value = text;
-  ui.ocrText.rows = edit.type === "comment" ? 3 : 1;
+  ui.ocrText.wrap = edit.type === "revision" ? "off" : "soft";
   ui.correctionStyle.hidden = !["revision", "text"].includes(edit.type);
   const face = edit.face ?? defaultCorrectionFace;
   ui.correctionFamily.value = face.family;
   ui.correctionBold.checked = face.bold;
   ui.correctionItalic.checked = face.italic;
-  updateCorrectionPreview();
+  ui.correctionUnderline.checked = Boolean(edit.underline);
+  ui.correctionSize.value = Math.round((edit.size ?? 13) * 10) / 10;
+  ui.correctionColor.value = textColor(edit);
+  page.append(ui.ocrPanel);
   ui.ocrPanel.hidden = false;
+  updateCorrectionPreview();
   ui.ocrText.focus({ preventScroll: true });
   ui.ocrText.select();
 }
@@ -618,30 +661,86 @@ function readCorrectionFace() {
 }
 
 function updateCorrectionPreview() {
-  if (ui.correctionStyle.hidden) {
-    ui.ocrText.style.font = "";
-    return;
+  if (!pendingEdit) return;
+  const { model, edit } = pendingEdit;
+  const article = ui.ocrPanel.parentElement;
+  const base = viewportFor(model);
+  const original = viewportFor(model, edit.rotation);
+  const scale = article.getBoundingClientRect().width / base.width;
+  const placed = base.convertToViewportPoint(...original.convertToPdfPoint(edit.x, edit.y));
+  const anchorX = placed[0] * scale;
+  const anchorY = placed[1] * scale;
+  const formatted = !ui.correctionStyle.hidden;
+  const face = formatted ? readCorrectionFace() : { ...defaultCorrectionFace, italic: edit.type === "signature" };
+  const fontSize = formatted ? readTextSize(edit) : edit.size ?? 13;
+  const size = fontSize * scale;
+  const baseline = (edit.baseline ?? edit.y + fontSize) - edit.y;
+  const color = formatted ? ui.correctionColor.value : textColor(edit);
+  ui.ocrText.style.font = `${face.italic ? "italic" : "normal"} ${face.bold ? 700 : 400} ${size}px/1.2 ${correctionFaces[face.family].css}`;
+  ui.ocrText.style.color = color;
+  ui.ocrText.style.textDecoration = formatted && ui.correctionUnderline.checked ? "underline" : "none";
+  const note = edit.type === "comment";
+  const width = Math.min(base.width * scale - anchorX, (note ? 240 : Math.max(edit.width ?? 0, edit.maxWidth ?? 190)) * scale);
+  const left = note ? Math.max(0, Math.min(anchorX, (base.width - 180) * scale)) : Math.max(0, anchorX);
+  const top = Math.max(0, edit.type === "revision" && edit.rotation === base.rotation ? anchorY + (baseline - fontSize) * scale : anchorY);
+  const boundWidth = note ? Math.min(240 * scale, base.width * scale - left) : width;
+  Object.assign(ui.ocrText.style, { left: `${left}px`, top: `${top}px`, width: `${Math.max(12, boundWidth)}px`,
+    height: `${note ? Math.max(46, 3.6 * size) : Math.max(12, 1.3 * size)}px` });
+  if (edit.type === "text") ui.ocrText.style.height = `${Math.max(size * 1.3, Math.min(ui.ocrText.scrollHeight, article.clientHeight - top))}px`;
+  ui.inlineEditMask.hidden = edit.type !== "revision" || edit.rotation !== base.rotation;
+  if (!ui.inlineEditMask.hidden) {
+    Object.assign(ui.inlineEditMask.style, { width: `${edit.width * scale}px`, height: `${edit.height * scale}px`,
+      left: `${anchorX}px`, top: `${anchorY}px`, background: edit.background ?? "#fff" });
   }
-  const face = readCorrectionFace();
-  ui.ocrText.style.font = `${face.italic ? "italic" : "normal"} ${face.bold ? 700 : 400} 16px ${correctionFaces[face.family].css}`;
+  const stage = ui.pdfStage.getBoundingClientRect();
+  const page = article.getBoundingClientRect();
+  const visibleLeft = Math.max(0, stage.left + 6 - page.left);
+  const visibleRight = Math.min(page.width, stage.left + ui.pdfStage.clientWidth - 6 - page.left);
+  const toolbar = ui.inlineToolbar;
+  toolbar.style.maxWidth = `${Math.max(140, visibleRight - visibleLeft)}px`;
+  toolbar.style.left = `${Math.max(visibleLeft, Math.min(left, visibleRight - toolbar.offsetWidth))}px`;
+  const above = top - toolbar.offsetHeight - 5;
+  toolbar.style.top = `${above >= Math.max(0, stage.top + 4 - page.top) ? above : top + ui.ocrText.offsetHeight + 5}px`;
+}
+
+function readTextSize(edit) {
+  return Math.max(4, Math.min(144, Number(ui.correctionSize.value) || edit.size || 13));
 }
 
 async function reviseText(model, viewport, point) {
   const pdfPage = originals[model.source].pages[model.index];
   const content = await pdfPage.getTextContent();
   if (pages[activeIndex()] !== model || model.rotation !== viewport.rotation || tool !== "revise" || busy) return;
-  for (const item of content.items) {
+  const candidates = [];
+  for (const [sourceKey, item] of content.items.entries()) {
     if (!item.str?.trim()) continue;
     const [a, b, , d, x, baseline] = pdfjsLib.Util.transform(viewport.transform, item.transform);
     if (a <= 0 || Math.abs(b) > 0.1) continue;
     const size = Math.abs(d);
     const style = content.styles[item.fontName];
-    const ascent = style?.ascent ?? 0.8;
     const width = item.width * Math.hypot(...viewport.transform.slice(0, 2));
-    const y = baseline - Math.max(1, ascent) * size;
-    if (width < 2 || point.x < x || point.x > x + width || point.y < y || point.y > baseline + size * 0.25) continue;
-    showEdit(model, { type: "revision", rotation: model.rotation, x, y, baseline,
-      width, height: baseline + size * 0.25 - y, size, face: findCorrectionFace(pdfPage, item, style) }, "Corrección visual del bloque", item.str);
+    const y = baseline - Math.max(0.85, style?.ascent ?? 0.85) * size;
+    if (width < 2 || size <= 0) continue;
+    candidates.push({ sourceKey, item, style, x, y, baseline, width, size });
+  }
+  const block = candidates.find(({ x, y, baseline, width, size }) =>
+    point.x >= x - 1 && point.x <= x + width + 1 && point.y >= y && point.y <= baseline + size * 0.27);
+  if (block) {
+    const { sourceKey, item, style, x, y, baseline, width, size } = block;
+    const old = model.edits.find(edit => edit.type === "revision" && edit.sourceKey === sourceKey && edit.rotation === model.rotation);
+    if (old) {
+      showEdit(model, old, "Corregir texto", old.text);
+      return;
+    }
+    const right = candidates.reduce((edge, candidate) => candidate.x >= x + width - 0.5 &&
+      Math.abs(candidate.baseline - baseline) <= size * 0.4 ? Math.min(edge, candidate.x - 2) : edge, viewport.width - 3);
+    const maxWidth = Math.max(width - 1, right - x);
+    const canvas = ui.pdfPages.querySelector(".pdf-page > canvas");
+    const sampled = canvas ? sampleTextStyle(canvas, viewport, block) : {};
+    const descender = Math.max(0.2, Math.min(0.4, Math.abs(style?.descent ?? 0.2))) * size;
+    const height = Math.max(descender, sampled.underline ? sampled.underlineOffset + 1.1 : 0) + baseline - y;
+    showEdit(model, { type: "revision", rotation: model.rotation, sourceKey, x, y, baseline,
+      width, maxWidth, height, size, ...sampled, face: findCorrectionFace(pdfPage, item, style) }, "Corregir texto", item.str);
     return;
   }
   setHint("No se encontró texto horizontal en este punto. Si es un escaneo, usa OCR y selecciona la zona.");
@@ -674,7 +773,7 @@ async function recognizeZone(model, viewport, box) {
     if (!isCurrent()) return;
     const text = data.text.trim();
     if (text) {
-      showEdit(model, { type: "revision", rotation, ...box, size: box.height * 0.8 },
+      showEdit(model, { type: "revision", rotation, ...box, maxWidth: box.width, size: box.height * 0.8 },
         "Corrección visual de la línea reconocida", text);
       setHint("Revisa el texto. La corrección se añadirá en la zona seleccionada.");
     } else setHint("No se reconoció texto. Selecciona una línea con mayor contraste.");
@@ -847,7 +946,9 @@ function attachOverlay(layer, model, viewport) {
     const labels = { text: "Texto para añadir", comment: "Comentario" };
     if (labels[tool]) {
       const maxSize = tool === "text" ? { width: 25, height: 17 } : { width: 19, height: 20 };
-      showEdit(model, { ...boundedPosition(point, viewport, maxSize), type: tool, rotation: viewport.rotation, size: 13 }, labels[tool]);
+      const position = boundedPosition(point, viewport, maxSize);
+      showEdit(model, { ...position, type: tool, rotation: viewport.rotation, size: 13,
+        maxWidth: Math.min(360, viewport.width - position.x - 4) }, labels[tool]);
     }
   });
 }
@@ -886,7 +987,7 @@ async function drawEdit(output, page, model, edit, fonts) {
   const rotation = degrees(edit.rotation);
   if (type === "highlight" || type === "revision") {
     page.drawRectangle({ ...point(x, y + height), rotate: rotation, width: width * factor, height: height * factor,
-      color: type === "revision" ? rgb(1, 1, 1) : rgb(1, 0.86, 0.15), opacity: type === "revision" ? 1 : 0.42 });
+      color: type === "revision" ? pdfColor(edit.background ?? "#ffffff") : rgb(1, 0.86, 0.15), opacity: type === "revision" ? 1 : 0.42 });
   }
   if (type === "underline" || type === "strike") {
     const lineY = y + height * (type === "underline" ? 1 : 0.55);
@@ -915,25 +1016,34 @@ async function drawEdit(output, page, model, edit, fonts) {
     });
     page.node.addAnnot(output.context.register(note));
   }
-  if (type === "revision") {
+  if (["revision", "text"].includes(type) && edit.text) {
     const face = edit.face ?? defaultCorrectionFace;
     const font = fonts[correctionFaces[face.family].pdf[Number(face.bold) + 2 * Number(face.italic)]];
     const size = edit.size * factor;
-    const baseline = point(x, edit.baseline ?? y + edit.size);
-    const direction = point(x + 1, edit.baseline ?? y + edit.size);
-    const cos = (direction.x - baseline.x) / factor;
-    const sin = (direction.y - baseline.y) / factor;
-    const naturalWidth = font.widthOfTextAtSize(edit.text, size);
-    const squeeze = Math.min(100, 100 * (width - 1) * factor / naturalWidth);
+    const color = pdfColor(textColor(edit));
     const fontKey = page.node.newFontDictionary(font.name, font.ref);
-    page.pushOperators(pushGraphicsState(), beginText(), setFillingColor(rgb(0.086, 0.086, 0.086)),
-      setFontAndSize(fontKey, size), setCharacterSqueeze(squeeze),
-      setTextMatrix(cos, sin, -sin, cos, baseline.x, baseline.y), showText(font.encodeText(edit.text)),
-      endText(), popGraphicsState());
+    for (const [index, text] of editLines(edit).entries()) {
+      if (!text) continue;
+      const baseY = (edit.baseline ?? y + edit.size) + index * edit.size * 1.2;
+      const baseline = point(x, baseY);
+      const direction = point(x + 1, baseY);
+      const cos = (direction.x - baseline.x) / factor;
+      const sin = (direction.y - baseline.y) / factor;
+      const naturalWidth = font.widthOfTextAtSize(text, size);
+      const useWidth = Math.min(naturalWidth, Math.max(1, edit.maxWidth ?? viewport.width - x) * factor);
+      page.pushOperators(pushGraphicsState(), beginText(), setFillingColor(color),
+        setFontAndSize(fontKey, size), setCharacterSqueeze(100 * useWidth / naturalWidth),
+        setTextMatrix(cos, sin, -sin, cos, baseline.x, baseline.y), showText(font.encodeText(text)),
+        endText(), popGraphicsState());
+      if (edit.underline) {
+        const underlineY = baseY + lineOffset(edit);
+        page.drawLine({ start: point(x, underlineY), end: point(x + useWidth / factor, underlineY),
+          thickness: Math.max(0.55, edit.size * 0.045) * factor, color });
+      }
+    }
   }
-  if (["text", "signature"].includes(type)) {
-    const face = edit.face ?? defaultCorrectionFace;
-    const font = type === "signature" ? fonts.italic : fonts[correctionFaces[face.family].pdf[Number(face.bold) + 2 * Number(face.italic)]];
+  if (type === "signature") {
+    const font = fonts.italic;
     const size = edit.size * factor;
     const textOptions = { ...point(x, y + edit.size), rotate: rotation, font, size,
       color: rgb(0.19, 0.37, 0.24) };
@@ -945,6 +1055,7 @@ async function drawEdit(output, page, model, edit, fonts) {
 
 async function exportPdf(models = pages, name = "lincuna-lote-editado.pdf") {
   if (busy || !models.length) return;
+  if (pendingEdit?.dirty && !commitInlineEdit()) return;
   busy = true;
   ui.exportPdfButton.disabled = true;
   ui.pdfInput.disabled = true;
@@ -952,7 +1063,7 @@ async function exportPdf(models = pages, name = "lincuna-lote-editado.pdf") {
   closeEdit();
   try {
     const output = await PDFDocument.create();
-    const fonts = { normal: await output.embedFont(StandardFonts.Helvetica), italic: await output.embedFont(StandardFonts.HelveticaOblique) };
+    const fonts = { italic: await output.embedFont(StandardFonts.HelveticaOblique) };
     for (const model of models) {
       for (const edit of model.edits) {
         if (!["revision", "text"].includes(edit.type)) continue;
@@ -1047,13 +1158,22 @@ for (const group of quickTools) {
   });
 }
 document.addEventListener("pointerdown", event => {
+  if (pendingEdit && !ui.ocrPanel.contains(event.target)) {
+    if (pendingEdit.dirty) {
+      if (!commitInlineEdit()) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+    } else closeEdit();
+  }
   for (const group of quickTools) if (!group.contains(event.target)) group.open = false;
   if (event.target.closest?.(".pdf-text-layer")) {
     setSelectedMark(null);
     clearSelectedText();
     ui.commentsPanel.hidden = true;
   }
-});
+}, true);
 document.addEventListener("keydown", event => {
   if (ui.pdfEditor.hidden || ui.signatureDialog.open || ui.suggestionDialog.open) return;
   const openMenu = quickTools.find(group => group.open);
@@ -1175,27 +1295,59 @@ ui.undoButton.onclick = () => restore(undo, redo);
 ui.redoButton.onclick = () => restore(redo, undo);
 ui.exportPdfButton.onclick = () => exportPdf();
 ui.cancelEdit.onclick = () => { closeEdit(); setHint(); };
-ui.correctionStyle.addEventListener("change", updateCorrectionPreview);
+ui.ocrPanel.addEventListener("input", () => {
+  if (pendingEdit) pendingEdit.dirty = true;
+  updateCorrectionPreview();
+});
+ui.ocrPanel.addEventListener("keydown", event => {
+  if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    ui.ocrPanel.requestSubmit();
+  }
+});
+ui.pdfStage.addEventListener("scroll", () => { if (pendingEdit) updateCorrectionPreview(); }, { passive: true });
 ui.ocrPanel.addEventListener("submit", event => {
   event.preventDefault();
-  if (busy || !pendingEdit || pages[activeIndex()] !== pendingEdit.model) return;
+  commitInlineEdit();
+});
+
+function commitInlineEdit() {
+  if (busy || !pendingEdit || pages[activeIndex()] !== pendingEdit.model) return false;
   const { model, edit, original } = pendingEdit;
   const inputText = ui.ocrText.value.trim();
-  const text = edit.type === "comment" ? inputText : inputText.replace(/\s+/g, " ");
-  if (!text) return;
+  const text = ["text", "comment"].includes(edit.type) ? inputText : inputText.replace(/\s+/g, " ");
+  if (!text && edit.type !== "revision") {
+    closeEdit();
+    return true;
+  }
   if (edit.type !== "comment") {
-    if (!isLatinText(text)) {
+    if (!isLatinText(text.replace(/\s/g, " "))) {
       setHint("Usa caracteres latinos para el texto sobre la página. Las notas admiten otros alfabetos.");
-      return;
+      ui.ocrText.focus({ preventScroll: true });
+      return false;
     }
   }
-  const face = ["revision", "text"].includes(edit.type) ? readCorrectionFace() : edit.face;
-  const updated = { ...edit, text, face };
+  const updated = { ...edit, text: edit.type === "text" ? text.replace(/[^\S\n]+/g, " ") : text };
+  if (["revision", "text"].includes(edit.type)) {
+    updated.face = readCorrectionFace();
+    updated.color = ui.correctionColor.value;
+    updated.size = readTextSize(edit);
+    updated.underline = ui.correctionUnderline.checked;
+    if (edit.size !== updated.size) delete updated.underlineOffset;
+  }
+  if (updated.type === "text") {
+    const remaining = viewportFor(model, edit.rotation).height - edit.y;
+    if (updated.size * (editLines(updated).length - 1) * 1.2 + updated.size * 1.18 > remaining) {
+      setHint("El texto excede el espacio de la hoja. Reduce el tamaño o acorta el texto.");
+      return false;
+    }
+  }
+  closeEdit();
   if (original) changeMark(original, model, updated);
   else addEdit(model, updated);
-  closeEdit();
   setHint(edit.type === "revision" ? "Corrección visual aplicada. El texto original sigue en el archivo." : "Cambio aplicado.");
-});
+  return true;
+}
 
 function scheduleRender() {
   cancelAnimationFrame(resizeFrame);
