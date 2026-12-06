@@ -28,9 +28,10 @@ const hints = {
   check: "Haz clic para colocar una marca de verificación.",
   cross: "Haz clic para colocar una cruz.",
   dot: "Haz clic para colocar un punto.",
-  highlight: "Arrastra sobre la zona que quieras resaltar.",
-  underline: "Arrastra desde la parte superior hasta el final del texto a subrayar.",
-  strike: "Arrastra sobre el texto que quieras tachar.",
+  highlight: "Arrastra sobre el texto para resaltarlo. Empieza fuera de las letras para marcar una zona.",
+  underline: "Arrastra sobre el texto para subrayarlo.",
+  strike: "Arrastra sobre el texto para tacharlo.",
+  snapshot: "Arrastra un rectángulo para copiar o descargar esa zona como imagen.",
   ocr: "Arrastra un rectángulo alrededor del texto que quieres reconocer.",
   "place-signature": "Haz clic en la página para colocar la firma o las iniciales."
 };
@@ -65,6 +66,8 @@ let selectedMark = null;
 let selectedText = null;
 let signatureToPlace = null;
 let textLayerTask = null;
+let snapshotBlob = null;
+let snapshotRevision = 0;
 
 function svg(name, attrs) {
   const element = document.createElementNS("http://www.w3.org/2000/svg", name);
@@ -92,6 +95,7 @@ function setTool(next) {
   setSelectedMark(null);
   clearSelectedText();
   ui.commentsPanel.hidden = true;
+  if (next !== "snapshot") clearSnapshot();
   if (next !== "place-signature") signatureToPlace = null;
   ui.pdfPages.dataset.tool = tool;
   ui.editPdfButton.setAttribute("aria-pressed", String(tool === "revise"));
@@ -101,8 +105,14 @@ function setTool(next) {
     button.setAttribute("aria-pressed", String(active));
   }
   for (const group of quickTools) {
-    group.classList.toggle("active", Boolean(group.querySelector("button.active")) ||
-      (next === "place-signature" && group.contains(ui.addSignature)));
+    const selected = group.querySelector("button.active");
+    if (selected) {
+      group.dataset.currentTool = selected.dataset.editorTool;
+      updateQuickButton(group);
+    }
+    const active = Boolean(selected) || (next === "place-signature" && group.contains(ui.addSignature));
+    group.classList.toggle("active", active);
+    group.parentElement.querySelector(".quick-primary")?.setAttribute("aria-pressed", String(active));
   }
   setHint();
 }
@@ -154,6 +164,7 @@ function selectPage(id) {
   clearSelectedText();
   setSelectedMark(null);
   ui.commentsPanel.hidden = true;
+  clearSnapshot();
   setHint();
   updateControls();
   ui.pageThumbnails.querySelector(`[data-page-id="${id}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -191,6 +202,7 @@ function refreshPages() {
   clearSelectedText();
   setSelectedMark(null);
   ui.commentsPanel.hidden = true;
+  clearSnapshot();
   setHint();
   renderThumbnails();
   updateControls();
@@ -355,7 +367,8 @@ async function loadFiles(selection) {
       const task = pdfjsLib.getDocument({ data: bytes.slice(0), isEvalSupported: false });
       try {
         const pdf = await task.promise;
-        const source = { file, pdf, pdfLib, pages: [] };
+        const permissions = await pdf.getPermissions();
+        const source = { file, pdf, pdfLib, pages: [], canCopy: !permissions || permissions.includes(pdfjsLib.PermissionFlag.COPY) };
         for (let index = 1; index <= pdf.numPages; index++) source.pages.push(await pdf.getPage(index));
         loaded.push(source);
       } catch (error) {
@@ -560,21 +573,27 @@ function clearSelectedText() {
   ui.selectionActions.hidden = true;
 }
 
-function captureSelectedText() {
+function readSelectedText() {
   const selection = window.getSelection();
   const layer = ui.pdfPages.querySelector(".pdf-text-layer");
-  if (tool !== "select" || selection?.isCollapsed || !selection?.rangeCount || !layer?.contains(selection.anchorNode) ||
-      !layer.contains(selection.focusNode)) return;
+  if (selection?.isCollapsed || !selection?.rangeCount || !layer?.contains(selection.anchorNode) ||
+      !layer.contains(selection.focusNode)) return null;
   const model = pages[activeIndex()];
   const overlay = activeOverlay();
-  if (!model || !overlay) return;
+  if (!model || !overlay) return null;
   const bounds = overlay.getBoundingClientRect();
   const viewport = viewportFor(model);
   const scale = viewport.width / bounds.width;
   const boxes = [...selection.getRangeAt(0).getClientRects()].filter(rect => rect.width > 1 && rect.height > 1)
     .map(rect => ({ x: (rect.left - bounds.left) * scale, y: (rect.top - bounds.top) * scale, width: rect.width * scale, height: rect.height * scale }));
-  if (!boxes.length) return;
-  selectedText = { model, rotation: viewport.rotation, boxes };
+  return boxes.length ? { model, rotation: viewport.rotation, boxes } : null;
+}
+
+function captureSelectedText() {
+  if (tool !== "select") return;
+  const selection = readSelectedText();
+  if (!selection) return;
+  selectedText = selection;
   ui.selectionActions.hidden = false;
 }
 
@@ -668,6 +687,63 @@ async function recognizeZone(model, viewport, box) {
   }
 }
 
+function clearSnapshot() {
+  snapshotRevision++;
+  snapshotBlob = null;
+  ui.snapshotActions.hidden = true;
+}
+
+async function captureZone(model, viewport, box) {
+  if (!originals[model.source].canCopy) {
+    setHint("Este PDF restringe la copia de contenido.");
+    return;
+  }
+  clearSnapshot();
+  const revision = snapshotRevision;
+  const current = () => revision === snapshotRevision && pages[activeIndex()] === model;
+  const buffer = captureZoneImage(model, viewport, box);
+  const copying = navigator.clipboard?.write && typeof ClipboardItem === "function"
+    ? navigator.clipboard.write([new ClipboardItem({ "image/png": buffer })]).then(() => true, () => false)
+    : Promise.resolve(false);
+  try {
+    const [blob, copied] = await Promise.all([buffer, copying]);
+    if (!current()) return;
+    snapshotBlob = blob;
+    ui.snapshotActions.hidden = false;
+    ui.copySnapshot.hidden = !navigator.clipboard?.write || typeof ClipboardItem !== "function";
+    setHint(copied ? "Imagen copiada. Puedes pegarla o descargarla como PNG." : "Captura lista. Puedes copiarla o descargarla como PNG.");
+  } catch (error) {
+    console.error(error);
+    if (current()) setHint("No se pudo capturar esa zona.");
+  }
+}
+
+async function captureZoneImage(model, viewport, box) {
+  const scale = Math.min(3, Math.sqrt(MAX_PIXELS / (box.width * box.height)));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(box.width * scale);
+  canvas.height = Math.ceil(box.height * scale);
+  const context = canvas.getContext("2d", { alpha: false });
+  const pdfPage = originals[model.source].pages[model.index];
+  await pdfPage.render({ canvasContext: context, viewport: viewport.clone({ scale }),
+    transform: [1, 0, 0, 1, -box.x * scale, -box.y * scale] }).promise;
+  if (model.edits.length) {
+    const layer = svg("svg", { xmlns: "http://www.w3.org/2000/svg", width: canvas.width, height: canvas.height,
+      viewBox: `${box.x} ${box.y} ${canvas.width / scale} ${canvas.height / scale}` });
+    renderOverlay(layer, model, viewport);
+    const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(layer)], { type: "image/svg+xml;charset=utf-8" }));
+    try {
+      const graphic = new Image();
+      graphic.src = url;
+      await graphic.decode();
+      context.drawImage(graphic, 0, 0);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+  return new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(Error("Captura vacía")), "image/png"));
+}
+
 function attachOverlay(layer, model, viewport) {
   let gesture;
   layer.addEventListener("pointerdown", event => {
@@ -687,7 +763,7 @@ function attachOverlay(layer, model, viewport) {
         transform: group?.getAttribute("transform") };
       return;
     }
-    if (![...markTools, ...shapeTools, "ocr"].includes(tool)) return;
+    if (![...markTools, ...shapeTools, "ocr", "snapshot"].includes(tool)) return;
     const start = pointIn(event, layer, viewport);
     const preview = svg("g", { class: "annotation-preview" });
     layer.append(preview);
@@ -711,7 +787,7 @@ function attachOverlay(layer, model, viewport) {
     const point = pointIn(event, layer, viewport);
     const box = between(gesture.start, point);
     gesture.preview.replaceChildren();
-    if (gesture.type === "ocr") {
+    if (["ocr", "snapshot"].includes(gesture.type)) {
       gesture.preview.append(svg("rect", { ...box, fill: "#5b936b33", stroke: "#315f3c", "stroke-dasharray": "4 3" }));
     } else if (gesture.type === "draw") {
       gesture.points.push(point);
@@ -736,8 +812,11 @@ function attachOverlay(layer, model, viewport) {
     const box = between(start, end);
     if (type === "draw" && points.length > 1) {
       addEdit(model, { type, points, rotation: viewport.rotation });
-    } else if (type === "ocr" && box.width > 4 && box.height > 4) {
-      recognizeZone(model, viewport, box);
+    } else if (type === "ocr" || type === "snapshot") {
+      if (box.width > 4 && box.height > 4) {
+        if (type === "ocr") recognizeZone(model, viewport, box);
+        else captureZone(model, viewport, box);
+      }
     } else if (["line", "arrow"].includes(type) ? Math.hypot(box.width, box.height) > 2 : box.width > 2 && box.height > 2) {
       addEdit(model, { type, ...box, start, end, rotation: viewport.rotation });
     }
@@ -917,9 +996,50 @@ for (const type of ["dragenter", "dragover", "dragleave", "drop"]) {
     if (type === "drop") loadFiles(event.dataTransfer.files);
   });
 }
+const quickVariants = {
+  select: "M5 3l14 11-7 1-3 6L5 3Z",
+  underline: "M7 4v6a5 5 0 0 0 10 0V4M5 20h14",
+  strike: "M17 6c-2-4-10-3-10 1 0 4 10 2 10 7 0 4-8 5-11 2M4 11h16",
+  line: "M4 20 20 4",
+  arrow: "M4 20 20 4M12 4h8v8",
+  rectangle: "M4 6h16v12H4z",
+  ellipse: "M3 12a9 6 0 1 0 18 0 9 6 0 1 0-18 0",
+  eraser: "m5 11 8-8a2 2 0 0 1 3 0l5 5-10 10H7l-3-3a3 3 0 0 1 1-4Zm4-3 7 7M12 18h8",
+  check: "m4 12 5 5L20 6",
+  cross: "m6 6 12 12M18 6 6 18",
+  dot: "M12 10a2 2 0 1 0 0 4 2 2 0 1 0 0-4"
+};
+const quickIcons = new Map();
+
+function updateQuickButton(group) {
+  const primary = group.parentElement.querySelector(".quick-primary");
+  if (!primary) return;
+  const current = group.dataset.currentTool ?? group.dataset.quickDefault;
+  const label = group.querySelector(`[data-editor-tool="${current}"]`)?.textContent ?? "Añadir firma";
+  primary.title = label;
+  primary.setAttribute("aria-label", label);
+  const icon = quickIcons.get(group).cloneNode(true);
+  if (quickVariants[current]) icon.replaceChildren(svg("path", { d: quickVariants[current] }));
+  primary.replaceChildren(icon);
+}
+
 for (const button of toolButtons) button.addEventListener("click", () => setTool(button.dataset.editorTool));
 for (const group of quickTools) {
-  group.querySelector("summary").addEventListener("click", () => {
+  const disclosure = group.querySelector("summary");
+  quickIcons.set(group, disclosure.querySelector("svg"));
+  disclosure.replaceChildren();
+  const frame = document.createElement("div");
+  frame.className = "quick-control";
+  group.before(frame);
+  const primary = Object.assign(document.createElement("button"), { type: "button", className: "quick-primary" });
+  frame.append(primary, group);
+  primary.onclick = () => {
+    const current = group.dataset.currentTool ?? group.dataset.quickDefault;
+    if (current === "signature") ui.addSignature.click();
+    else setTool(current);
+  };
+  updateQuickButton(group);
+  disclosure.addEventListener("click", () => {
     for (const other of quickTools) if (other !== group) other.open = false;
   });
   group.querySelector(".quick-menu").addEventListener("click", event => {
@@ -935,16 +1055,47 @@ document.addEventListener("pointerdown", event => {
   }
 });
 document.addEventListener("keydown", event => {
+  if (ui.pdfEditor.hidden || ui.signatureDialog.open || ui.suggestionDialog.open) return;
   const openMenu = quickTools.find(group => group.open);
-  if (event.key !== "Escape" || !openMenu || ui.signatureDialog.open) return;
-  openMenu.open = false;
-  openMenu.querySelector("summary").focus();
+  if (event.key === "Escape") {
+    if (openMenu) {
+      openMenu.open = false;
+      openMenu.querySelector("summary").focus();
+    } else if (!ui.ocrPanel.hidden) closeEdit();
+    else setTool("pan");
+  } else if (event.key === "Delete" && selectedMark && !event.target.closest?.("input, textarea, select, [contenteditable]")) {
+    ui.deleteMark.click();
+  }
 });
 configureSignature(ui, edit => {
   setTool("place-signature");
   signatureToPlace = edit;
 });
 document.addEventListener("selectionchange", captureSelectedText);
+document.addEventListener("pointerup", event => {
+  if (busy || !markTools.includes(tool) || !event.target.closest?.(".pdf-text-layer")) return;
+  const type = tool;
+  requestAnimationFrame(() => {
+    if (tool !== type || busy) return;
+    const selection = readSelectedText();
+    if (!selection) return;
+    window.getSelection()?.removeAllRanges();
+    const { model, rotation, boxes } = selection;
+    appendEdits(model, boxes.map(box => ({ ...box, type, rotation })));
+    setHint("Marca aplicada al texto seleccionado.");
+  });
+});
+ui.copySnapshot.onclick = async () => {
+  if (!snapshotBlob) return;
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": snapshotBlob })]);
+    setHint("Imagen copiada al portapapeles.");
+  } catch {
+    setHint("El navegador no permitió copiar. Puedes descargar el PNG.");
+  }
+};
+ui.downloadSnapshot.onclick = () => { if (snapshotBlob) download(snapshotBlob, "lincuna-captura.png", "image/png"); };
+ui.closeSnapshot.onclick = () => { clearSnapshot(); setHint(); };
 for (const button of ui.selectionActions.querySelectorAll("[data-selection-action]")) {
   button.addEventListener("pointerdown", event => event.preventDefault());
   button.addEventListener("click", () => {
