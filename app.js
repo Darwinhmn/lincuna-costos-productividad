@@ -3,6 +3,7 @@ import { configureSignature, isLatinText } from "./signature.js";
 import { sampleTextStyle, wrapText } from "./text-style.js";
 import { configurePdfSplit } from "./split-pdf.js";
 import { configurePdfExcel } from "./pdf-excel.js";
+import { buildBackgroundPatch } from "./area-eraser.js";
 
 const pdfJsBase = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/";
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfJsBase + "pdf.worker.min.mjs";
@@ -14,6 +15,7 @@ const toolButtons = [...document.querySelectorAll("[data-editor-tool]")];
 const quickTools = [...document.querySelectorAll(".quick-tool")];
 const markTools = ["highlight", "underline", "strike"];
 const shapeTools = ["draw", "line", "arrow", "rectangle", "ellipse"];
+const zoneTools = ["ocr", "snapshot", "area-eraser"];
 const formMarks = ["check", "cross", "dot"];
 const hints = {
   select: "Selecciona texto para marcarlo o haz clic en una anotación para ajustarla.",
@@ -28,6 +30,7 @@ const hints = {
   rectangle: "Arrastra para dibujar un rectángulo.",
   ellipse: "Arrastra para dibujar un óvalo.",
   eraser: "Haz clic en un dibujo para borrarlo.",
+  "area-eraser": "Arrastra sobre lo que quieras borrar y deja visible un margen del fondo.",
   check: "Haz clic para colocar una marca de verificación.",
   cross: "Haz clic para colocar una cruz.",
   dot: "Haz clic para colocar un punto.",
@@ -532,8 +535,10 @@ function overlayShape(group, edit) {
     }
   } else if (edit.type === "dot") {
     group.append(svg("circle", { cx: x + 4, cy: y + 4, r: 3, fill: "#755331" }));
-  } else if (edit.type === "signature-image") {
-    group.append(svg("image", { x, y, width, height, href: edit.image }));
+  } else if (edit.type === "signature-image" || edit.type === "area-eraser") {
+    const image = svg("image", { x, y, width, height, href: edit.image });
+    if (edit.type === "area-eraser") image.setAttribute("preserveAspectRatio", "none");
+    group.append(image);
   } else if (edit.type === "highlight" || edit.type === "revision") {
     group.append(svg("rect", { x, y, width, height, fill: edit.type === "revision" ? edit.background ?? "#fff" : "#ffdc26",
       opacity: edit.type === "revision" ? 1 : 0.42 }));
@@ -636,7 +641,9 @@ function setSelectedMark(edit) {
     const canResize = ["text", "signature", "signature-image"].includes(edit.type);
     ui.editMark.hidden = !isText;
     ui.smallerMark.hidden = ui.largerMark.hidden = !canResize;
-    ui.markText.textContent = edit.type === "comment" ? edit.text : "Arrastra la anotación para moverla.";
+    ui.markText.textContent = edit.type === "comment" ? edit.text
+      : edit.type === "area-eraser" ? "Área borrada. Puedes quitar este borrado."
+      : "Arrastra la anotación para moverla.";
   }
   const model = pages[activeIndex()];
   const overlay = activeOverlay();
@@ -873,8 +880,8 @@ async function captureZone(model, viewport, box) {
   }
 }
 
-async function captureZoneImage(model, viewport, box) {
-  const scale = Math.min(3, Math.sqrt(MAX_PIXELS / (box.width * box.height)));
+async function captureZoneImage(model, viewport, box, maxScale = 3) {
+  const scale = Math.min(maxScale, Math.sqrt(MAX_PIXELS / (box.width * box.height)));
   const canvas = document.createElement("canvas");
   canvas.width = Math.ceil(box.width * scale);
   canvas.height = Math.ceil(box.height * scale);
@@ -899,6 +906,23 @@ async function captureZoneImage(model, viewport, box) {
   return new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(Error("Captura vacía")), "image/png"));
 }
 
+function eraseZone(layer, model, viewport, box) {
+  const canvas = layer.parentElement.querySelector("canvas");
+  if (!canvas) return;
+  try {
+    const image = buildBackgroundPatch(canvas, viewport, box);
+    if (!image) {
+      setHint("Deja un margen de fondo alrededor del área y vuelve a intentarlo.");
+      return;
+    }
+    addEdit(model, { type: "area-eraser", rotation: viewport.rotation, ...box, image });
+    setHint("Área borrada. Puedes usar Deshacer o seleccionar otra área.");
+  } catch (error) {
+    console.error(error);
+    setHint("No se pudo borrar el área. Prueba con una selección más pequeña.");
+  }
+}
+
 function attachOverlay(layer, model, viewport) {
   let gesture;
   layer.addEventListener("pointerdown", event => {
@@ -911,14 +935,15 @@ function attachOverlay(layer, model, viewport) {
     }
     if (tool === "pan" || (tool === "select" && edit)) {
       event.preventDefault();
-      layer.setPointerCapture(event.pointerId);
       if (edit && tool === "select") setSelectedMark(edit);
+      if (tool === "select" && edit.type === "area-eraser") return;
+      layer.setPointerCapture(event.pointerId);
       gesture = { type: tool, pointer: event.pointerId, clientX: event.clientX, clientY: event.clientY,
         left: ui.pdfStage.scrollLeft, top: ui.pdfStage.scrollTop, group, edit,
         transform: group?.getAttribute("transform") };
       return;
     }
-    if (![...markTools, ...shapeTools, "ocr", "snapshot"].includes(tool)) return;
+    if (![...markTools, ...shapeTools, ...zoneTools].includes(tool)) return;
     const start = pointIn(event, layer, viewport);
     const preview = svg("g", { class: "annotation-preview" });
     layer.append(preview);
@@ -942,7 +967,7 @@ function attachOverlay(layer, model, viewport) {
     const point = pointIn(event, layer, viewport);
     const box = between(gesture.start, point);
     gesture.preview.replaceChildren();
-    if (["ocr", "snapshot"].includes(gesture.type)) {
+    if (zoneTools.includes(gesture.type)) {
       gesture.preview.append(svg("rect", { ...box, fill: "#5b936b33", stroke: "#315f3c", "stroke-dasharray": "4 3" }));
     } else if (gesture.type === "draw") {
       gesture.points.push(point);
@@ -967,10 +992,11 @@ function attachOverlay(layer, model, viewport) {
     const box = between(start, end);
     if (type === "draw" && points.length > 1) {
       addEdit(model, { type, points, rotation: viewport.rotation });
-    } else if (type === "ocr" || type === "snapshot") {
+    } else if (zoneTools.includes(type)) {
       if (box.width > 4 && box.height > 4) {
         if (type === "ocr") recognizeZone(model, viewport, box);
-        else captureZone(model, viewport, box);
+        else if (type === "snapshot") captureZone(model, viewport, box);
+        else eraseZone(layer, model, viewport, box);
       }
     } else if (["line", "arrow"].includes(type) ? Math.hypot(box.width, box.height) > 2 : box.width > 2 && box.height > 2) {
       addEdit(model, { type, ...box, start, end, rotation: viewport.rotation });
@@ -1112,6 +1138,7 @@ async function drawEdit(output, page, model, edit, fonts) {
 async function buildPdf(models) {
   const output = await PDFDocument.create();
   const fonts = { italic: await output.embedFont(StandardFonts.HelveticaOblique) };
+  const lastErasures = new Map(models.map(model => [model.id, model.edits.findLastIndex(edit => edit.type === "area-eraser")]));
   for (const model of models) {
     for (const edit of model.edits) {
       if (!["revision", "text"].includes(edit.type)) continue;
@@ -1123,6 +1150,7 @@ async function buildPdf(models) {
   const copied = new Map();
   const bySource = new Map();
   for (const model of models) {
+    if (lastErasures.get(model.id) >= 0) continue;
     if (!bySource.has(model.source)) bySource.set(model.source, []);
     bySource.get(model.source).push(model);
   }
@@ -1131,11 +1159,34 @@ async function buildPdf(models) {
     group.forEach((model, index) => copied.set(model.id, copies[index]));
   }
   for (const model of models) {
-    const page = output.addPage(copied.get(model.id));
+    const lastErasure = lastErasures.get(model.id);
+    const page = lastErasure < 0 ? output.addPage(copied.get(model.id))
+      : await flattenErasedPage(output, model, lastErasure);
     page.setRotation(degrees(model.rotation));
-    for (const edit of model.edits) await drawEdit(output, page, model, edit, fonts);
+    for (const edit of model.edits.slice(lastErasure + 1)) await drawEdit(output, page, model, edit, fonts);
   }
   return output.save();
+}
+
+async function flattenErasedPage(output, model, lastErasure) {
+  const viewport = viewportFor(model);
+  const { width, height } = viewport;
+  const original = originals[model.source].pdfLib.getPage(model.index);
+  const media = original.getMediaBox();
+  const crop = original.getCropBox();
+  const page = output.addPage([media.width, media.height]);
+  page.setMediaBox(media.x, media.y, media.width, media.height);
+  page.setCropBox(crop.x, crop.y, crop.width, crop.height);
+  const userUnit = originals[model.source].pages[model.index].userUnit;
+  if (userUnit > 0 && userUnit !== 1) page.node.set(PDFName.of("UserUnit"), output.context.obj(userUnit));
+  // Embed the rendered, edited pixels instead of copying the original page resources.
+  const flattened = { ...model, edits: model.edits.slice(0, lastErasure + 1) };
+  const image = await captureZoneImage(flattened, viewport, { x: 0, y: 0, width, height }, 300 / 72);
+  const png = await output.embedPng(await image.arrayBuffer());
+  const factor = 1 / Math.hypot(...viewport.transform.slice(0, 2));
+  page.drawImage(png, { ...outputPoint(viewport, 0, height), width: width * factor, height: height * factor,
+    rotate: degrees(model.rotation) });
+  return page;
 }
 
 async function exportPdf(models = pages, name = "lincuna-lote-editado.pdf") {
