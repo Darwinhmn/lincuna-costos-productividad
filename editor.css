@@ -256,6 +256,11 @@ body.is-editing-batch { overflow: hidden; }
 .pdf-pages[data-tool="select"] .annotation-layer { pointer-events: none; }
 .pdf-pages[data-tool="select"] .annotation-layer .selectable-mark,
 .pdf-pages[data-tool="eraser"] .annotation-layer .selectable-mark { pointer-events: visiblePainted; cursor: pointer; }
+.annotation-layer .text-mark-hit { pointer-events: none; }
+.pdf-pages:is([data-tool="select"], [data-tool="text"]) .annotation-layer .added-text-mark:not(.editing-mark) .text-mark-hit {
+  pointer-events: all;
+  cursor: text;
+}
 .annotation-layer .selected-mark { filter: drop-shadow(0 0 1px #2476b8); }
 .annotation-layer .editing-mark { visibility: hidden; pointer-events: none; }
 .annotation-preview { pointer-events: none; }
@@ -311,6 +316,35 @@ body.is-editing-batch { overflow: hidden; }
 }
 
 .inline-editor:has(.inline-edit-mask:not([hidden])) textarea { background: transparent; }
+.inline-text-box { position: absolute; inset: 0; pointer-events: none; }
+.inline-editor[data-edit-type="text"] .inline-text-box { inset: auto; transform-origin: top left; }
+.inline-editor[data-edit-type="text"] textarea { background: transparent; outline: 0; overflow: hidden; }
+.inline-text-frame {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  outline: 1px solid #367354;
+  pointer-events: none;
+}
+.inline-text-edge {
+  position: absolute;
+  display: block;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: move;
+  touch-action: none;
+  pointer-events: auto;
+}
+.inline-text-edge:is(.top, .bottom) { left: 0; right: 0; height: 8px; }
+.inline-text-edge.top { top: -5px; }
+.inline-text-edge.bottom { bottom: -5px; }
+.inline-text-edge:is(.left, .right) { top: 3px; bottom: 3px; width: 8px; }
+.inline-text-edge.left { left: -5px; }
+.inline-text-edge.right { right: -5px; }
+.inline-text-edge:is(:hover, :focus-visible) { background: #36735445; }
+.inline-text-actions { display: flex; gap: 4px; }
+.inline-text-actions svg { display: block; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; }
 .edit-tool-label { padding: 0 4px; }
 .inline-edit-toolbar:has(.correction-style:not([hidden])) .edit-tool-label {
   position: absolute;
@@ -319,7 +353,7 @@ body.is-editing-batch { overflow: hidden; }
   overflow: hidden;
   clip-path: inset(50%);
 }
-.correction-style { display: flex; align-items: center; gap: 4px; }
+.correction-style { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .inline-edit-toolbar :is(button, select, input[type="number"], input[type="color"], .style-toggle) {
   min-height: 27px;
   padding: 3px 4px;

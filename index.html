@@ -136,6 +136,11 @@
               <form class="inline-editor" id="ocrPanel" autocomplete="off" hidden>
                 <div class="inline-edit-toolbar" id="inlineToolbar" role="group" aria-label="Formato de texto">
                   <label class="edit-tool-label" id="editFieldLabel" for="ocrText">Texto</label>
+                  <div class="inline-text-actions" id="inlineTextActions" hidden>
+                    <button type="button" id="decreaseInlineText" aria-label="Reducir tamaño del texto" title="Reducir tamaño">A−</button>
+                    <button type="button" id="increaseInlineText" aria-label="Aumentar tamaño del texto" title="Aumentar tamaño">A+</button>
+                    <button type="button" id="deleteInlineText" aria-label="Eliminar texto" title="Eliminar texto"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M9 6V3h6v3m3 0-1 14H7L6 6m4 4v6m4-6v6"/></svg></button>
+                  </div>
                   <div class="correction-style" id="correctionStyle" hidden>
                     <select id="correctionFamily" aria-label="Fuente" title="Fuente">
                       <option value="sans">Helvetica</option>
@@ -152,7 +157,15 @@
                   <button id="applyOcrButton" type="submit" aria-label="Aplicar" title="Aplicar (Ctrl+Enter)">✓</button>
                 </div>
                 <div id="inlineEditMask" class="inline-edit-mask" hidden></div>
-                <textarea id="ocrText" aria-labelledby="editFieldLabel" spellcheck="false"></textarea>
+                <div class="inline-text-box" id="inlineTextBox">
+                  <textarea id="ocrText" aria-labelledby="editFieldLabel" spellcheck="false"></textarea>
+                  <div class="inline-text-frame" id="inlineTextFrame" hidden>
+                    <button type="button" class="inline-text-edge top" id="moveInlineText" aria-label="Mover texto con las flechas" title="Arrastra para mover el texto"></button>
+                    <span class="inline-text-edge right" aria-hidden="true"></span>
+                    <span class="inline-text-edge bottom" aria-hidden="true"></span>
+                    <span class="inline-text-edge left" aria-hidden="true"></span>
+                  </div>
+                </div>
               </form>
             </div>
             <div class="pdf-stage" id="pdfStage"><div id="pdfPages" class="pdf-pages"></div></div>

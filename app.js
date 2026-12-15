@@ -62,6 +62,7 @@ let fitScale = 1;
 let busy = false;
 let recognizing = false;
 let pendingEdit = null;
+let inlineTextDrag = null;
 let renderTask = null;
 let renderId = 0;
 let thumbObserver;
@@ -149,6 +150,7 @@ function updateControls() {
 
 function closeEdit() {
   pendingEdit = null;
+  inlineTextDrag = null;
   ui.ocrPanel.hidden = true;
   ui.inlineEditorHome.append(ui.ocrPanel);
   ui.pdfPages.querySelector(".editing-mark")?.classList.remove("editing-mark");
@@ -493,10 +495,14 @@ function outputPoint(viewport, x, y) {
   return { x: px, y: py };
 }
 
-function editTransform(from, to) {
+function editMatrix(from, to) {
   const points = [[0, 0], [1, 0], [0, 1]].map(([x, y]) => to.convertToViewportPoint(...from.convertToPdfPoint(x, y)));
   const [[tx, ty], [xx, xy], [yx, yy]] = points;
-  return `matrix(${xx - tx} ${xy - ty} ${yx - tx} ${yy - ty} ${tx} ${ty})`;
+  return [xx - tx, xy - ty, yx - tx, yy - ty, tx, ty];
+}
+
+function editTransform(from, to) {
+  return `matrix(${editMatrix(from, to).join(" ")})`;
 }
 
 function drawingPaths(edit) {
@@ -588,6 +594,14 @@ function editLines(edit) {
   return wrapText(edit.text, edit.maxWidth ?? 360, text => measureText(text, edit.size, face));
 }
 
+function textBounds(edit) {
+  const lines = editLines(edit);
+  const face = edit.face ?? defaultCorrectionFace;
+  const longest = lines.reduce((width, line) => Math.max(width, measureText(line, edit.size, face)), 0);
+  return { width: Math.min(edit.maxWidth ?? 360, Math.max(edit.size * 1.5, longest + edit.size * .3)),
+    height: Math.max(1, lines.length) * edit.size * 1.2 + 1 };
+}
+
 let measureContext;
 function measureText(text, size, face) {
   measureContext ??= document.createElement("canvas").getContext("2d");
@@ -609,9 +623,11 @@ function findCorrectionFace(pdfPage, item, style) {
 function renderOverlay(layer, model, viewport) {
   const groups = model.edits.map((edit, index) => {
     const editing = edit === pendingEdit?.original ? " editing-mark" : "";
+    const added = edit.type === "text" ? " added-text-mark" : "";
     const group = svg("g", { transform: editTransform(viewportFor(model, edit.rotation), viewport),
-      "data-mark": index, class: (edit === selectedMark ? "selectable-mark selected-mark" : "selectable-mark") + editing });
+      "data-mark": index, class: (edit === selectedMark ? "selectable-mark selected-mark" : "selectable-mark") + added + editing });
     overlayShape(group, edit);
+    if (added) group.append(svg("rect", { class: "text-mark-hit", x: edit.x, y: edit.y, ...textBounds(edit), fill: "transparent" }));
     return group;
   });
   layer.replaceChildren(...groups);
@@ -699,11 +715,15 @@ function showEdit(model, edit, label, text = "") {
   const page = ui.pdfPages.firstElementChild;
   if (!page || page.dataset.pageId !== model.id) return;
   closeEdit();
+  if (edit.type === "text") setSelectedMark(null);
   pendingEdit = { model, edit, original: model.edits.includes(edit) ? edit : null, dirty: false };
   if (pendingEdit.original) page.querySelector(`[data-mark="${model.edits.indexOf(edit)}"]`)?.classList.add("editing-mark");
   ui.editFieldLabel.textContent = label;
   ui.ocrText.value = text;
   ui.ocrText.wrap = edit.type === "revision" ? "off" : "soft";
+  ui.ocrPanel.dataset.editType = edit.type;
+  ui.inlineTextActions.hidden = ui.inlineTextFrame.hidden = edit.type !== "text";
+  if (edit.type !== "text") ui.inlineTextBox.removeAttribute("style");
   ui.correctionStyle.hidden = !["revision", "text"].includes(edit.type);
   const face = edit.face ?? defaultCorrectionFace;
   ui.correctionFamily.value = face.family;
@@ -721,6 +741,13 @@ function showEdit(model, edit, label, text = "") {
 
 function readCorrectionFace() {
   return { family: ui.correctionFamily.value, bold: ui.correctionBold.checked, italic: ui.correctionItalic.checked };
+}
+
+function readInlineText(model, edit) {
+  const room = viewportFor(model, edit.rotation).width - edit.x - 2;
+  return { ...edit, text: ui.ocrText.value.replace(/[^\S\n]+/g, " "),
+    face: readCorrectionFace(), size: readTextSize(edit), color: ui.correctionColor.value,
+    underline: ui.correctionUnderline.checked, maxWidth: Math.max(1, Math.min(edit.maxWidth ?? 360, room)) };
 }
 
 function updateCorrectionPreview() {
@@ -742,6 +769,18 @@ function updateCorrectionPreview() {
   ui.ocrText.style.font = `${face.italic ? "italic" : "normal"} ${face.bold ? 700 : 400} ${size}px/1.2 ${correctionFaces[face.family].css}`;
   ui.ocrText.style.color = color;
   ui.ocrText.style.textDecoration = formatted && ui.correctionUnderline.checked ? "underline" : "none";
+  if (edit.type === "text") {
+    const { width, height } = textBounds(readInlineText(model, edit));
+    const [a, b, c, d] = editMatrix(original, base);
+    Object.assign(ui.inlineTextBox.style, {
+      left: `${anchorX}px`, top: `${anchorY}px`, width: `${width * scale}px`,
+      height: `${Math.min(height, original.height - edit.y) * scale}px`, transform: `matrix(${a},${b},${c},${d},0,0)`
+    });
+    Object.assign(ui.ocrText.style, { left: "0", top: "0", width: "100%", height: "100%" });
+    ui.inlineEditMask.hidden = true;
+    positionInlineToolbar(article, ui.inlineTextBox);
+    return;
+  }
   const note = edit.type === "comment";
   const width = Math.min(base.width * scale - anchorX, (note ? 240 : Math.max(edit.width ?? 0, edit.maxWidth ?? 190)) * scale);
   const left = note ? Math.max(0, Math.min(anchorX, (base.width - 180) * scale)) : Math.max(0, anchorX);
@@ -749,21 +788,30 @@ function updateCorrectionPreview() {
   const boundWidth = note ? Math.min(240 * scale, base.width * scale - left) : width;
   Object.assign(ui.ocrText.style, { left: `${left}px`, top: `${top}px`, width: `${Math.max(12, boundWidth)}px`,
     height: `${note ? Math.max(46, 3.6 * size) : Math.max(12, 1.3 * size)}px` });
-  if (edit.type === "text") ui.ocrText.style.height = `${Math.max(size * 1.3, Math.min(ui.ocrText.scrollHeight, article.clientHeight - top))}px`;
   ui.inlineEditMask.hidden = edit.type !== "revision" || edit.rotation !== base.rotation;
   if (!ui.inlineEditMask.hidden) {
     Object.assign(ui.inlineEditMask.style, { width: `${edit.width * scale}px`, height: `${edit.height * scale}px`,
       left: `${anchorX}px`, top: `${anchorY}px`, background: edit.background ?? "#fff" });
   }
+  positionInlineToolbar(article, ui.ocrText);
+}
+
+function positionInlineToolbar(article, field) {
   const stage = ui.pdfStage.getBoundingClientRect();
   const page = article.getBoundingClientRect();
+  const box = field.getBoundingClientRect();
+  const left = box.left - page.left;
+  const top = box.top - page.top;
   const visibleLeft = Math.max(0, stage.left + 6 - page.left);
   const visibleRight = Math.min(page.width, stage.left + ui.pdfStage.clientWidth - 6 - page.left);
   const toolbar = ui.inlineToolbar;
-  toolbar.style.maxWidth = `${Math.max(140, visibleRight - visibleLeft)}px`;
+  toolbar.style.maxWidth = `${Math.max(120, visibleRight - visibleLeft)}px`;
   toolbar.style.left = `${Math.max(visibleLeft, Math.min(left, visibleRight - toolbar.offsetWidth))}px`;
   const above = top - toolbar.offsetHeight - 5;
-  toolbar.style.top = `${above >= Math.max(0, stage.top + 4 - page.top) ? above : top + ui.ocrText.offsetHeight + 5}px`;
+  const below = top + box.height + 5;
+  const visibleTop = Math.max(0, stage.top + 4 - page.top);
+  const visibleBottom = Math.min(page.height, stage.top + ui.pdfStage.clientHeight - 4 - page.top);
+  toolbar.style.top = `${above >= visibleTop ? above : Math.max(visibleTop, Math.min(below, visibleBottom - toolbar.offsetHeight))}px`;
 }
 
 function readTextSize(edit) {
@@ -929,6 +977,11 @@ function attachOverlay(layer, model, viewport) {
     if (busy || gesture || event.button !== 0) return;
     const group = event.target.closest("[data-mark]");
     const edit = group && model.edits[Number(group.dataset.mark)];
+    if (edit?.type === "text" && ["select", "text"].includes(tool)) {
+      event.preventDefault();
+      showEdit(model, edit, "Editar texto añadido", edit.text);
+      return;
+    }
     if (tool === "eraser" && edit && shapeTools.includes(edit.type)) {
       changeMark(edit, model, null);
       return;
@@ -1008,7 +1061,7 @@ function attachOverlay(layer, model, viewport) {
     gesture = null;
   });
   layer.addEventListener("click", event => {
-    if (busy) return;
+    if (busy || pendingEdit?.original?.type === "text") return;
     const point = pointIn(event, layer, viewport);
     if (tool === "revise") reviseText(model, viewport, point).catch(error => {
       console.error(error);
@@ -1042,9 +1095,7 @@ function boundedPosition(point, viewport, size) {
 
 function moveMark(edit, model, viewport, dx, dy) {
   const original = viewportFor(model, edit.rotation);
-  const [px, py] = original.convertToViewportPoint(...viewport.convertToPdfPoint(dx, dy));
-  const [ox, oy] = original.convertToViewportPoint(...viewport.convertToPdfPoint(0, 0));
-  const offset = { x: px - ox, y: py - oy };
+  const offset = editOffset(original, viewport, dx, dy);
   const points = drawingPaths(edit).flat();
   const xs = points.map(point => point.x);
   const ys = points.map(point => point.y);
@@ -1059,6 +1110,12 @@ function moveMark(edit, model, viewport, dx, dy) {
   if (edit.end) changes.end = shift(edit.end);
   if (edit.baseline !== undefined) changes.baseline = edit.baseline + position.y - y;
   changeMark(edit, model, changes);
+}
+
+function editOffset(original, viewport, dx, dy) {
+  const [px, py] = original.convertToViewportPoint(...viewport.convertToPdfPoint(dx, dy));
+  const [ox, oy] = original.convertToViewportPoint(...viewport.convertToPdfPoint(0, 0));
+  return { x: px - ox, y: py - oy };
 }
 
 async function drawEdit(output, page, model, edit, fonts) {
@@ -1440,6 +1497,75 @@ ui.resetBatchDialog.addEventListener("close", () => {
   }
 });
 ui.cancelEdit.onclick = () => { closeEdit(); setHint(); };
+function changeInlineTextSize(factor) {
+  if (busy || pendingEdit?.edit.type !== "text") return;
+  const size = Math.round(readTextSize(pendingEdit.edit) * factor * 10) / 10;
+  ui.correctionSize.value = Math.max(4, Math.min(144, size));
+  pendingEdit.dirty = true;
+  updateCorrectionPreview();
+  ui.ocrText.focus({ preventScroll: true });
+}
+
+ui.decreaseInlineText.onclick = () => changeInlineTextSize(.85);
+ui.increaseInlineText.onclick = () => changeInlineTextSize(1 / .85);
+ui.deleteInlineText.onclick = () => {
+  if (busy || pendingEdit?.edit.type !== "text") return;
+  const { model, original } = pendingEdit;
+  closeEdit();
+  if (original) changeMark(original, model, null);
+  setTool("select");
+  setHint("Texto eliminado.");
+};
+
+function moveInlineText(origin, dx, dy) {
+  const { model } = pendingEdit;
+  const base = viewportFor(model);
+  const original = viewportFor(model, origin.rotation);
+  const scale = base.width / ui.ocrPanel.parentElement.getBoundingClientRect().width;
+  const offset = editOffset(original, base, dx * scale, dy * scale);
+  const size = textBounds(readInlineText(model, origin));
+  const position = boundedPosition({ x: origin.x + offset.x, y: origin.y + offset.y }, original, size);
+  pendingEdit.edit = { ...origin, ...position };
+  updateCorrectionPreview();
+  return Math.hypot(position.x - origin.x, position.y - origin.y) > .5;
+}
+
+ui.inlineTextFrame.addEventListener("pointerdown", event => {
+  if (busy || pendingEdit?.edit.type !== "text" || event.button !== 0 || inlineTextDrag) return;
+  event.preventDefault();
+  ui.inlineTextFrame.setPointerCapture(event.pointerId);
+  inlineTextDrag = { pointer: event.pointerId, x: event.clientX, y: event.clientY,
+    origin: pendingEdit.edit, dirty: pendingEdit.dirty };
+});
+ui.inlineTextFrame.addEventListener("pointermove", event => {
+  const drag = inlineTextDrag;
+  if (drag?.pointer !== event.pointerId) return;
+  const moved = moveInlineText(drag.origin, event.clientX - drag.x, event.clientY - drag.y);
+  pendingEdit.dirty = drag.dirty || moved;
+});
+ui.inlineTextFrame.addEventListener("pointerup", event => {
+  if (inlineTextDrag?.pointer !== event.pointerId) return;
+  const drag = inlineTextDrag;
+  inlineTextDrag = null;
+  const moved = moveInlineText(drag.origin, event.clientX - drag.x, event.clientY - drag.y);
+  pendingEdit.dirty = drag.dirty || moved;
+  if (moved && ui.ocrText.value.trim()) commitInlineEdit();
+});
+ui.inlineTextFrame.addEventListener("lostpointercapture", event => {
+  if (inlineTextDrag?.pointer !== event.pointerId) return;
+  pendingEdit.edit = inlineTextDrag.origin;
+  pendingEdit.dirty = inlineTextDrag.dirty;
+  inlineTextDrag = null;
+  updateCorrectionPreview();
+});
+ui.moveInlineText.addEventListener("keydown", event => {
+  const offset = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+  if (!offset || busy || pendingEdit?.edit.type !== "text") return;
+  event.preventDefault();
+  const step = event.shiftKey ? 12 : 2;
+  if (moveInlineText(pendingEdit.edit, offset[0] * step, offset[1] * step)) pendingEdit.dirty = true;
+});
+
 ui.ocrPanel.addEventListener("input", () => {
   if (pendingEdit) pendingEdit.dirty = true;
   updateCorrectionPreview();
@@ -1472,8 +1598,9 @@ function commitInlineEdit() {
       return false;
     }
   }
-  const updated = { ...edit, text: edit.type === "text" ? text.replace(/[^\S\n]+/g, " ") : text };
-  if (["revision", "text"].includes(edit.type)) {
+  const updated = edit.type === "text" ? { ...readInlineText(model, edit), text: text.replace(/[^\S\n]+/g, " ") }
+    : { ...edit, text };
+  if (edit.type === "revision") {
     updated.face = readCorrectionFace();
     updated.color = ui.correctionColor.value;
     updated.size = readTextSize(edit);
@@ -1490,6 +1617,7 @@ function commitInlineEdit() {
   closeEdit();
   if (original) changeMark(original, model, updated);
   else addEdit(model, updated);
+  if (edit.type === "text") setTool("select");
   setHint(edit.type === "revision" ? "Corrección visual aplicada. El texto original sigue en el archivo." : "Cambio aplicado.");
   return true;
 }
