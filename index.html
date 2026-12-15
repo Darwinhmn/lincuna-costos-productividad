@@ -143,10 +143,18 @@
                   </div>
                   <div class="correction-style" id="correctionStyle" hidden>
                     <select id="correctionFamily" aria-label="Fuente" title="Fuente">
-                      <option value="sans">Helvetica</option>
-                      <option value="serif">Times</option>
-                      <option value="mono">Courier</option>
+                      <optgroup label="Fuentes básicas">
+                        <option value="sans">Helvetica</option>
+                        <option value="serif">Times</option>
+                        <option value="mono">Courier</option>
+                      </optgroup>
+                      <optgroup id="openFontOptions" label="Fuentes adicionales"></optgroup>
+                      <optgroup id="systemFontOptions" label="Fuentes del equipo" hidden></optgroup>
+                      <optgroup id="fileFontOptions" label="Fuentes importadas" hidden></optgroup>
                     </select>
+                    <button type="button" id="useSystemFonts" hidden>Fuentes del equipo</button>
+                    <button type="button" id="importFontFiles" title="Añadir archivos de fuentes" aria-label="Importar fuentes">Importar</button>
+                    <input type="file" id="fontFilesInput" accept=".ttf,.otf,.ttc,.otc" multiple hidden />
                     <input id="correctionSize" type="number" min="4" max="144" step="any" aria-label="Tamaño en puntos" title="Tamaño en puntos" />
                     <input id="correctionColor" type="color" aria-label="Color del texto" title="Color del texto" />
                     <label class="style-toggle" title="Negrita"><input id="correctionBold" type="checkbox" aria-label="Negrita" /><strong>N</strong></label>
@@ -155,6 +163,7 @@
                   </div>
                   <button type="button" id="cancelEdit" aria-label="Cancelar" title="Cancelar">✕</button>
                   <button id="applyOcrButton" type="submit" aria-label="Aplicar" title="Aplicar (Ctrl+Enter)">✓</button>
+                  <span id="fontStatus" class="inline-font-status" role="status" hidden></span>
                 </div>
                 <div id="inlineEditMask" class="inline-edit-mask" hidden></div>
                 <div class="inline-text-box" id="inlineTextBox">

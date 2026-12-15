@@ -354,6 +354,8 @@ body.is-editing-batch { overflow: hidden; }
   clip-path: inset(50%);
 }
 .correction-style { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.inline-font-status { flex-basis: 100%; max-width: 32rem; color: #54432d; }
+#correctionFamily { max-width: min(180px, 100%); }
 .inline-edit-toolbar :is(button, select, input[type="number"], input[type="color"], .style-toggle) {
   min-height: 27px;
   padding: 3px 4px;
@@ -373,7 +375,7 @@ body.is-editing-batch { overflow: hidden; }
 .style-toggle:focus-within { outline: 2px solid #315f3c; outline-offset: 1px; }
 @media (max-width: 500px) {
   .inline-edit-toolbar { gap: 3px; }
-  .inline-edit-toolbar select { max-width: 73px; }
+  #correctionFamily { max-width: 115px; }
   .inline-edit-toolbar input[type="number"] { width: 42px; }
 }
 

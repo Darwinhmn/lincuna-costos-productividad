@@ -4,6 +4,7 @@ import { sampleTextStyle, wrapText } from "./text-style.js";
 import { configurePdfSplit } from "./split-pdf.js";
 import { configurePdfExcel } from "./pdf-excel.js";
 import { buildBackgroundPatch } from "./area-eraser.js";
+import { createPdfFontCatalog } from "./pdf-fonts.js";
 
 const pdfJsBase = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/";
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfJsBase + "pdf.worker.min.mjs";
@@ -51,6 +52,9 @@ const correctionFaces = {
     StandardFonts.CourierOblique, StandardFonts.CourierBoldOblique] }
 };
 const defaultCorrectionFace = { family: "sans", bold: false, italic: false };
+const pdfFonts = createPdfFontCatalog();
+ui.openFontOptions.replaceChildren(...pdfFonts.options("open"));
+ui.useSystemFonts.hidden = typeof window.queryLocalFonts !== "function";
 const originals = [];
 const undo = [];
 const redo = [];
@@ -151,6 +155,7 @@ function updateControls() {
 function closeEdit() {
   pendingEdit = null;
   inlineTextDrag = null;
+  ui.applyOcrButton.disabled = false;
   ui.ocrPanel.hidden = true;
   ui.inlineEditorHome.append(ui.ocrPanel);
   ui.pdfPages.querySelector(".editing-mark")?.classList.remove("editing-mark");
@@ -565,7 +570,7 @@ function overlayShape(group, edit) {
       if (!text) continue;
       const baseline = (edit.baseline ?? y + edit.size) + index * edit.size * 1.2;
       const label = svg("text", { x, y: baseline, fill: color, "font-size": edit.size,
-        "font-family": correctionFaces[face.family].css, "font-weight": face.bold ? "bold" : "normal",
+        "font-family": cssFontFamily(face), "font-weight": face.bold ? "bold" : "normal",
         "font-style": face.italic || edit.type === "signature" ? "italic" : "normal" });
       const naturalWidth = measureText(text, edit.size, face);
       const useWidth = Math.min(naturalWidth, edit.maxWidth ?? naturalWidth);
@@ -603,9 +608,14 @@ function textBounds(edit) {
 }
 
 let measureContext;
+function cssFontFamily(face) {
+  const custom = pdfFonts.record(face);
+  return custom?.ready ? custom.id : (correctionFaces[face.family] ?? correctionFaces.sans).css;
+}
+
 function measureText(text, size, face) {
   measureContext ??= document.createElement("canvas").getContext("2d");
-  measureContext.font = `${face.italic ? "italic" : "normal"} ${face.bold ? 700 : 400} ${size}px ${correctionFaces[face.family].css}`;
+  measureContext.font = `${face.italic ? "italic" : "normal"} ${face.bold ? 700 : 400} ${size}px ${cssFontFamily(face)}`;
   return measureContext.measureText(text).width;
 }
 
@@ -725,10 +735,10 @@ function showEdit(model, edit, label, text = "") {
   ui.inlineTextActions.hidden = ui.inlineTextFrame.hidden = edit.type !== "text";
   if (edit.type !== "text") ui.inlineTextBox.removeAttribute("style");
   ui.correctionStyle.hidden = !["revision", "text"].includes(edit.type);
-  const face = edit.face ?? defaultCorrectionFace;
-  ui.correctionFamily.value = face.family;
-  ui.correctionBold.checked = face.bold;
-  ui.correctionItalic.checked = face.italic;
+  const face = pdfFonts.normalize(edit.face ?? defaultCorrectionFace);
+  pendingEdit.readyFace = face;
+  setFontControls(face);
+  setFontStatus("");
   ui.correctionUnderline.checked = Boolean(edit.underline);
   ui.correctionSize.value = Math.round((edit.size ?? 13) * 10) / 10;
   ui.correctionColor.value = textColor(edit);
@@ -740,8 +750,103 @@ function showEdit(model, edit, label, text = "") {
 }
 
 function readCorrectionFace() {
+  if (pendingEdit?.fontLoading) return pendingEdit.readyFace;
+  return readFontControls();
+}
+
+function readFontControls() {
   return { family: ui.correctionFamily.value, bold: ui.correctionBold.checked, italic: ui.correctionItalic.checked };
 }
+
+function setFontControls(face) {
+  ui.correctionFamily.value = face.family;
+  ui.correctionBold.checked = face.bold;
+  ui.correctionItalic.checked = face.italic;
+  ui.correctionBold.disabled = !pdfFonts.supports({ ...face, bold: !face.bold });
+  ui.correctionItalic.disabled = !pdfFonts.supports({ ...face, italic: !face.italic });
+}
+
+function setFontStatus(message) {
+  ui.fontStatus.textContent = message;
+  ui.fontStatus.hidden = !message;
+}
+
+async function selectCorrectionFont() {
+  if (!pendingEdit || ui.correctionStyle.hidden) return;
+  const draft = pendingEdit;
+  const request = Symbol();
+  draft.fontRequest = request;
+  const face = pdfFonts.normalize(readFontControls());
+  const record = pdfFonts.record(face);
+  setFontControls(face);
+  draft.fontLoading = Boolean(record && !record.ready);
+  ui.applyOcrButton.disabled = draft.fontLoading;
+  setFontStatus(draft.fontLoading ? "Cargando la fuente…" : "");
+  try {
+    if (draft.fontLoading) await pdfFonts.load(face);
+    if (pendingEdit !== draft || draft.fontRequest !== request) return;
+    draft.readyFace = face;
+    draft.dirty = true;
+    setFontStatus("");
+  } catch (error) {
+    if (pendingEdit !== draft || draft.fontRequest !== request) return;
+    setFontControls(draft.readyFace);
+    setFontStatus(error.message || "No se pudo cargar la fuente elegida.");
+  } finally {
+    if (pendingEdit === draft && draft.fontRequest === request) {
+      draft.fontLoading = false;
+      ui.applyOcrButton.disabled = false;
+      updateCorrectionPreview();
+    }
+  }
+}
+
+for (const input of [ui.correctionFamily, ui.correctionBold, ui.correctionItalic]) {
+  input.addEventListener("change", selectCorrectionFont);
+}
+
+function fillFontOptions(element, source) {
+  const selected = ui.correctionFamily.value;
+  element.replaceChildren(...pdfFonts.options(source));
+  element.hidden = !element.children.length;
+  if (selected) ui.correctionFamily.value = selected;
+}
+
+ui.useSystemFonts.onclick = async () => {
+  const draft = pendingEdit;
+  ui.useSystemFonts.disabled = true;
+  try {
+    const count = await pdfFonts.addSystemFonts();
+    fillFontOptions(ui.systemFontOptions, "system");
+    if (pendingEdit === draft) {
+      setFontStatus(count ? "Fuentes del equipo disponibles en el selector." : "El navegador no mostró fuentes del equipo. Puedes importar un archivo de fuente.");
+      updateCorrectionPreview();
+    }
+  } catch {
+    if (pendingEdit === draft) {
+      setFontStatus("No se pudieron leer las fuentes del equipo. Puedes importar un archivo de fuente.");
+      updateCorrectionPreview();
+    }
+  } finally {
+    ui.useSystemFonts.disabled = false;
+  }
+};
+
+ui.importFontFiles.onclick = () => ui.fontFilesInput.click();
+ui.fontFilesInput.onchange = async () => {
+  const draft = pendingEdit;
+  const files = [...ui.fontFilesInput.files];
+  ui.fontFilesInput.value = "";
+  if (!files.length) return;
+  try {
+    const count = await pdfFonts.addFiles(files);
+    fillFontOptions(ui.fileFontOptions, "file");
+    if (pendingEdit === draft) setFontStatus(count ? "Fuentes importadas disponibles en el selector." : "No se pudo leer el archivo de fuente.");
+  } catch (error) {
+    if (pendingEdit === draft) setFontStatus(error.message || "No se pudieron importar las fuentes.");
+  }
+  if (pendingEdit === draft) updateCorrectionPreview();
+};
 
 function readInlineText(model, edit) {
   const room = viewportFor(model, edit.rotation).width - edit.x - 2;
@@ -766,7 +871,7 @@ function updateCorrectionPreview() {
   const size = fontSize * scale;
   const baseline = (edit.baseline ?? edit.y + fontSize) - edit.y;
   const color = formatted ? ui.correctionColor.value : textColor(edit);
-  ui.ocrText.style.font = `${face.italic ? "italic" : "normal"} ${face.bold ? 700 : 400} ${size}px/1.2 ${correctionFaces[face.family].css}`;
+  ui.ocrText.style.font = `${face.italic ? "italic" : "normal"} ${face.bold ? 700 : 400} ${size}px/1.2 ${cssFontFamily(face)}`;
   ui.ocrText.style.color = color;
   ui.ocrText.style.textDecoration = formatted && ui.correctionUnderline.checked ? "underline" : "none";
   if (edit.type === "text") {
@@ -941,6 +1046,12 @@ async function captureZoneImage(model, viewport, box, maxScale = 3) {
     const layer = svg("svg", { xmlns: "http://www.w3.org/2000/svg", width: canvas.width, height: canvas.height,
       viewBox: `${box.x} ${box.y} ${canvas.width / scale} ${canvas.height / scale}` });
     renderOverlay(layer, model, viewport);
+    const fontStyles = await pdfFonts.svgStyles(model.edits.filter(edit => edit.face).map(edit => edit.face));
+    if (fontStyles) {
+      const style = svg("style", {});
+      style.textContent = fontStyles;
+      layer.prepend(style);
+    }
     const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(layer)], { type: "image/svg+xml;charset=utf-8" }));
     try {
       const graphic = new Image();
@@ -1157,7 +1268,7 @@ async function drawEdit(output, page, model, edit, fonts) {
   }
   if (["revision", "text"].includes(type) && edit.text) {
     const face = edit.face ?? defaultCorrectionFace;
-    const font = fonts[correctionFaces[face.family].pdf[Number(face.bold) + 2 * Number(face.italic)]];
+    const font = fonts[exportedFontKey(face)];
     const size = edit.size * factor;
     const color = pdfColor(textColor(edit));
     const fontKey = page.node.newFontDictionary(font.name, font.ref);
@@ -1192,6 +1303,11 @@ async function drawEdit(output, page, model, edit, fonts) {
   }
 }
 
+function exportedFontKey(face) {
+  return pdfFonts.record(face)?.id ??
+    (correctionFaces[face.family] ?? correctionFaces.sans).pdf[Number(face.bold) + 2 * Number(face.italic)];
+}
+
 async function buildPdf(models) {
   const output = await PDFDocument.create();
   const fonts = { italic: await output.embedFont(StandardFonts.HelveticaOblique) };
@@ -1200,8 +1316,14 @@ async function buildPdf(models) {
     for (const edit of model.edits) {
       if (!["revision", "text"].includes(edit.type)) continue;
       const face = edit.face ?? defaultCorrectionFace;
-      const name = correctionFaces[face.family].pdf[Number(face.bold) + 2 * Number(face.italic)];
-      fonts[name] ??= await output.embedFont(name);
+      const name = exportedFontKey(face);
+      if (fonts[name]) continue;
+      const record = pdfFonts.record(face);
+      if (record) {
+        const { kit, data, subset } = record.ready;
+        output.registerFontkit(kit);
+        fonts[name] = await output.embedFont(data, { subset });
+      } else fonts[name] = await output.embedFont(name);
     }
   }
   const copied = new Map();
@@ -1584,6 +1706,7 @@ ui.ocrPanel.addEventListener("submit", event => {
 
 function commitInlineEdit() {
   if (busy || !pendingEdit || pages[activeIndex()] !== pendingEdit.model) return false;
+  if (pendingEdit.fontLoading) return false;
   const { model, edit, original } = pendingEdit;
   const inputText = ui.ocrText.value.trim();
   const text = ["text", "comment"].includes(edit.type) ? inputText : inputText.replace(/\s+/g, " ");
@@ -1592,8 +1715,13 @@ function commitInlineEdit() {
     return true;
   }
   if (edit.type !== "comment") {
-    if (!isLatinText(text.replace(/\s/g, " "))) {
-      setHint("Usa caracteres latinos para el texto sobre la página. Las notas admiten otros alfabetos.");
+    const face = ui.correctionStyle.hidden ? defaultCorrectionFace : readCorrectionFace();
+    const custom = pdfFonts.record(face);
+    const printable = text.replace(/\s/g, " ");
+    const missing = custom && [...printable].find(character => !custom.ready.parsed.hasGlyphForCodePoint(character.codePointAt(0)));
+    if (missing || (!custom && !isLatinText(printable))) {
+      if (missing) setFontStatus(`La fuente elegida no contiene «${missing}». Elige otra fuente para ese carácter.`);
+      else setHint("Usa caracteres latinos para el texto sobre la página. Las notas admiten otros alfabetos.");
       ui.ocrText.focus({ preventScroll: true });
       return false;
     }
